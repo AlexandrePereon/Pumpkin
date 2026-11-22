@@ -316,8 +316,6 @@ impl DatapackManager {
         let mut all_slot_sources: HashMap<String, serde_json::Value> = HashMap::new();
         let mut all_tags: HashMap<String, HashMap<String, tag_loader::DynamicTagEntry>> =
             HashMap::new();
-        // Block and item tags installed for lookups and sync (fork).
-        let mut all_extension_tags = tag_extension_loader::RawTags::default();
 
         let mut acc = PackContentAccumulators {
             recipes: &mut all_recipes,
@@ -336,7 +334,6 @@ impl DatapackManager {
             item_modifiers: &mut all_item_modifiers,
             slot_sources: &mut all_slot_sources,
             tags: &mut all_tags,
-            extension_tags: &mut all_extension_tags,
         };
 
         load_enabled_packs(
@@ -347,7 +344,6 @@ impl DatapackManager {
         );
 
         let damage_type_registry = build_damage_type_registry(all_damage_type_defs);
-        tag_extension_loader::install(&all_extension_tags);
 
         recipe_manager.set_recipes(all_recipes);
         *self
@@ -1902,7 +1898,6 @@ struct PackContentAccumulators<'a> {
     item_modifiers: &'a mut HashMap<String, serde_json::Value>,
     slot_sources: &'a mut HashMap<String, serde_json::Value>,
     tags: &'a mut HashMap<String, HashMap<String, tag_loader::DynamicTagEntry>>,
-    extension_tags: &'a mut tag_extension_loader::RawTags,
 }
 
 #[derive(Default, Clone, Copy)]
@@ -1952,6 +1947,15 @@ fn bundled_datapacks_dirs() -> Vec<PathBuf> {
     }
     dirs.retain(|dir| dir.is_dir());
     dirs
+}
+
+/// A bundled feature pack's folder, by pack id. The tag loader reads the enabled packs before
+/// `load_all`, so it looks them up itself.
+pub(super) fn find_bundled_datapack_dir(pack_id: &str) -> Option<PathBuf> {
+    feature_packs()
+        .into_iter()
+        .find(|pack| pack.id == pack_id)
+        .and_then(|pack| pack.path)
 }
 
 /// The folder packs in a world's `datapacks` directory, by folder name.
@@ -2100,7 +2104,6 @@ fn load_pack_contents(
                     acc.function_tags,
                 );
                 counts.tags += tag_loader::load_tags_from_dir(&namespace, &tags_dir, acc.tags);
-                tag_extension_loader::load_tags_from_dir(&namespace, &tags_dir, acc.extension_tags);
             }
             // Load game test instances
             let test_instance_dir = ns_path.join("test_instance");
@@ -3449,7 +3452,6 @@ mod tests {
         let mut item_modifiers = std::collections::HashMap::new();
         let mut slot_sources = std::collections::HashMap::new();
         let mut tags = std::collections::HashMap::new();
-        let mut extension_tags = super::tag_extension_loader::RawTags::default();
 
         let mut acc = super::PackContentAccumulators {
             recipes: &mut recipes,
@@ -3468,7 +3470,6 @@ mod tests {
             item_modifiers: &mut item_modifiers,
             slot_sources: &mut slot_sources,
             tags: &mut tags,
-            extension_tags: &mut extension_tags,
         };
 
         let counts = super::load_pack_contents(&datapack_path, &mut acc);
@@ -3536,7 +3537,6 @@ mod tests {
             let mut item_modifiers = std::collections::HashMap::new();
             let mut slot_sources = std::collections::HashMap::new();
             let mut tags = std::collections::HashMap::new();
-            let mut extension_tags = super::tag_extension_loader::RawTags::default();
 
             let mut acc = super::PackContentAccumulators {
                 recipes: &mut recipes,
@@ -3555,7 +3555,6 @@ mod tests {
                 item_modifiers: &mut item_modifiers,
                 slot_sources: &mut slot_sources,
                 tags: &mut tags,
-                extension_tags: &mut extension_tags,
             };
 
             let counts = super::load_pack_contents(&pack_path, &mut acc);

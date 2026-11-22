@@ -462,6 +462,12 @@ impl Server {
             });
         }
 
+        // Block tags first: datapack features name them.
+        crate::data::datapack::tag_extension_loader::install_from_packs(
+            &world_path,
+            &server.level_info.load().data_packs.enabled,
+        );
+
         let level_data = server.level_info.load_full();
         let mut dimension_definitions = std::collections::HashMap::new();
         server.datapack_manager.load_all_with_dimensions(
