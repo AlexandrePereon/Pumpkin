@@ -19,6 +19,7 @@ pub mod item_extension;
 pub mod menu_extension;
 pub mod name_list_extension;
 pub mod player_server;
+pub mod synced_registry_extension;
 pub mod usercache;
 pub mod whitelist;
 

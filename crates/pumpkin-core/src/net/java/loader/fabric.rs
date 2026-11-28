@@ -14,8 +14,8 @@
 
 use pumpkin_data::block_properties::BLOCK_ENTITY_TYPES;
 use pumpkin_data::data_component::DataComponent;
-use pumpkin_data::entity::EntityType;
 use pumpkin_data::data_component_extension;
+use pumpkin_data::entity::EntityType;
 use pumpkin_data::item::Item;
 use pumpkin_data::{Block, BlockId, block_extension, item_extension};
 use pumpkin_protocol::VarInt;
@@ -270,7 +270,7 @@ pub fn extension_registry_sync_payload() -> Result<Option<Vec<u8>>, WritingError
     // client reads the payload into an insertion-ordered map, so matching the
     // order keeps it identical to what a Fabric client normally gets; the probe
     // flags a mismatch when another registry joins.
-    let registries: Vec<SyncedRegistry<'_>> = [
+    let modelled: [(&str, &[(&str, u16)]); 11] = [
         ("minecraft:item", items.as_slice()),
         ("minecraft:block_entity_type", block_entities.as_slice()),
         ("minecraft:custom_stat", custom_stats.as_slice()),
@@ -282,20 +282,51 @@ pub fn extension_registry_sync_payload() -> Result<Option<Vec<u8>>, WritingError
         ("minecraft:sound_event", sound_events.as_slice()),
         ("minecraft:particle_type", particle_types.as_slice()),
         ("minecraft:block", blocks.as_slice()),
-    ]
-    .into_iter()
-    .filter(|(_, entries)| !entries.is_empty())
-    .map(|(id, entries)| SyncedRegistry {
-        id,
-        optional: false,
-        entries,
-    })
-    .collect();
+    ];
+    let registries = in_fabric_order(&modelled);
 
     if registries.is_empty() {
         return Ok(None);
     }
     registry_sync_payload(&registries).map(Some)
+}
+
+/// The registries to sync. With the Extractor's list of what Fabric syncs
+/// (`synced_registry_extension`): its order, Pumpkin's own tables for the
+/// registries it models, the dump's entries for the others (a mod's mob effects,
+/// consume effect types, recipe book categories: Pumpkin never sends their ids
+/// itself). Without it, the modelled registries in their usual order.
+fn in_fabric_order<'a>(modelled: &[(&'a str, &'a [(&'a str, u16)])]) -> Vec<SyncedRegistry<'a>> {
+    crate::data::synced_registry_extension::registries().map_or_else(
+        || {
+            modelled
+                .iter()
+                .filter(|(_, entries)| !entries.is_empty())
+                .map(|&(id, entries)| SyncedRegistry {
+                    id,
+                    optional: false,
+                    entries,
+                })
+                .collect()
+        },
+        |listed| {
+            listed
+                .iter()
+                .map(|registry| {
+                    let entries = modelled
+                        .iter()
+                        .find(|(id, _)| *id == registry.id)
+                        .map_or(registry.entries.as_slice(), |(_, entries)| *entries);
+                    SyncedRegistry {
+                        id: registry.id,
+                        optional: registry.optional,
+                        entries,
+                    }
+                })
+                .filter(|registry| !registry.entries.is_empty())
+                .collect()
+        },
+    )
 }
 
 #[cfg(test)]

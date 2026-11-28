@@ -98,6 +98,7 @@ pub fn load_and_install() {
         // Before entity types: their default attributes may name a mod's own.
         super::attribute_extension::install_from_dump(dir);
         super::entity_extension::install_from_dump(dir);
+        super::synced_registry_extension::install_from_dump(dir);
     }
 
     let (entries, block_entity_types) = match &config.extractor_dump {
