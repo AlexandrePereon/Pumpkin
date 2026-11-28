@@ -1,0 +1,113 @@
+//! The registries Fabric's registry sync sends, as the Extractor saw them.
+//!
+//! `synced_registries.json` lists every registry that is both `SYNCED` and `MODDED`
+//! once the mods are loaded, in the order Fabric walks them
+//! (`BuiltInRegistries.REGISTRY`'s key set), each with its entries in raw-id order. Pumpkin
+//! builds the registries it models itself (blocks, items, sounds…) from its own tables;
+//! a registry it does not model (a mod's mob effect, consume effect type or recipe book
+//! category) is sent as the dump lists it, so that the client's map is the one a Fabric
+//! server sends. Pumpkin never sends those entries' ids itself, so dictating them is all
+//! that is needed.
+
+use std::fs;
+use std::path::Path;
+use std::sync::OnceLock;
+
+use serde::Deserialize;
+use tracing::{info, warn};
+
+/// One registry of the dump.
+#[derive(Deserialize)]
+struct Dumped {
+    #[serde(default)]
+    optional: bool,
+    entries: Vec<String>,
+}
+
+/// A synced registry: its id, whether it is optional, and its entries with their raw
+/// ids.
+pub struct Registry {
+    pub id: &'static str,
+    pub optional: bool,
+    pub entries: Vec<(&'static str, u16)>,
+}
+
+static REGISTRIES: OnceLock<Vec<Registry>> = OnceLock::new();
+
+/// The file's registries in the file's order (a JSON object read pair by pair: its
+/// order is Fabric's, which a map type would not keep).
+struct InOrder(Vec<(String, Dumped)>);
+
+impl<'de> Deserialize<'de> for InOrder {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct Pairs;
+        impl<'de> serde::de::Visitor<'de> for Pairs {
+            type Value = InOrder;
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("an object of registries")
+            }
+            fn visit_map<A: serde::de::MapAccess<'de>>(
+                self,
+                mut map: A,
+            ) -> Result<InOrder, A::Error> {
+                let mut out = Vec::new();
+                while let Some(pair) = map.next_entry::<String, Dumped>()? {
+                    out.push(pair);
+                }
+                Ok(InOrder(out))
+            }
+        }
+        deserializer.deserialize_map(Pairs)
+    }
+}
+
+/// Reads `synced_registries.json` from an Extractor dump. A dump without it (an older
+/// Extractor) leaves the order and the registries to the defaults of the registry sync.
+pub fn install_from_dump(dir: &Path) {
+    let path = dir.join("synced_registries.json");
+    let text = match fs::read_to_string(&path) {
+        Ok(text) => text,
+        Err(error) => {
+            info!("No synced registry list ({}): {error}", path.display());
+            return;
+        }
+    };
+    let parsed = serde_json::from_str::<InOrder>(&text)
+        .map(|o| o.0)
+        .map_err(|e| e.to_string());
+    let dumped = match parsed {
+        Ok(dumped) => dumped,
+        Err(error) => {
+            warn!("Could not load {}: {error}", path.display());
+            return;
+        }
+    };
+    let mut registries = Vec::with_capacity(dumped.len());
+    for (id, registry) in dumped {
+        if registry.entries.len() > usize::from(u16::MAX) {
+            warn!("Synced registry {id} has too many entries, skipped");
+            continue;
+        }
+        let entries = registry
+            .entries
+            .into_iter()
+            .zip(0u16..)
+            .map(|(name, raw)| (&*Box::leak(name.into_boxed_str()), raw))
+            .collect();
+        registries.push(Registry {
+            id: Box::leak(id.into_boxed_str()),
+            optional: registry.optional,
+            entries,
+        });
+    }
+    let count = registries.len();
+    if REGISTRIES.set(registries).is_ok() {
+        info!("Installed the synced registry list ({count} registries)");
+    }
+}
+
+/// The synced registries in Fabric's order, if the dump listed them.
+#[must_use]
+pub fn registries() -> Option<&'static [Registry]> {
+    REGISTRIES.get().map(Vec::as_slice)
+}
