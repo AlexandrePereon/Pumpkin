@@ -7,7 +7,6 @@ use crate::codec::var_int::VarInt;
 use pumpkin_data::{
     packet::clientbound::play::UPDATE_TAGS,
     tag::{RegistryKey, get_registry_key_tags},
-    tag_extension::network_tags,
 };
 use pumpkin_util::version::JavaMinecraftVersion;
 
@@ -106,22 +105,6 @@ impl ClientPacket for CUpdateTagsPlay<'_> {
             .filter(|key| key.is_valid_for_version(*version))
             .collect();
 
-        write.write_list(&valid_keys, |p, &registry_key| {
-            p.write_string(&format!("minecraft:{}", registry_key.identifier_string()))?;
-
-            // Vanilla's tags as the datapacks left them, and theirs.
-            let values = network_tags(registry_key);
-            p.write_var_int(&values.len().try_into().map_err(|_| {
-                WritingError::Message(format!("{} isn't representable as a VarInt", values.len()))
-            })?)?;
-
-            for (key, ids) in &values {
-                // This is technically a `ResourceLocation` but same thing
-                p.write_string_bounded(key, u16::MAX as usize)?;
-                p.write_list(ids, |p, &id| p.write_var_int(&VarInt::from(id)))?;
-            }
-
-            Ok(())
-        })
+        crate::java::client::config::write_registry_tags(&mut write, &valid_keys)
     }
 }

@@ -155,6 +155,52 @@ fn gained_cold(key: RegistryKey, vanilla_ids: &[u16], id: u16) -> bool {
     })
 }
 
+/// Tags of a registry Pumpkin generates none for (vanilla has no tag of it, so it
+/// is not a [`RegistryKey`]): a mod's `mob_effect` tags, say. Each is sent to the
+/// client as the datapacks leave it, nothing reads it server-side.
+pub struct OtherRegistryTags {
+    /// Namespaced registry id (`minecraft:mob_effect`).
+    pub registry: String,
+    /// Namespaced tag names with their entries' raw ids, sorted by name.
+    pub tags: Vec<(String, Vec<u16>)>,
+}
+
+/// The registries' tags of [`install_other`], as they go on the wire.
+type OtherTags = Vec<(&'static str, Vec<(&'static str, &'static [u16])>)>;
+
+static OTHER: OnceLock<OtherTags> = OnceLock::new();
+
+/// Installs the tags of registries outside [`RegistryKey`], once.
+///
+/// # Errors
+///
+/// Returns [`InstallError::AlreadyInstalled`] when they are already installed.
+pub fn install_other(registries: Vec<OtherRegistryTags>) -> Result<(), InstallError> {
+    if OTHER.get().is_some() {
+        return Err(InstallError::AlreadyInstalled);
+    }
+    let other = registries
+        .into_iter()
+        .map(|registry| {
+            let mut tags: Vec<(&'static str, &'static [u16])> = registry
+                .tags
+                .into_iter()
+                .map(|(name, ids)| (leak(name), &*Box::leak(ids.into_boxed_slice())))
+                .collect();
+            tags.sort_unstable_by_key(|(name, _)| *name);
+            (leak(registry.registry), tags)
+        })
+        .collect();
+    OTHER.set(other).map_err(|_| InstallError::AlreadyInstalled)
+}
+
+/// The tags of registries outside [`RegistryKey`], by namespaced registry id, for
+/// `UpdateTags` after the generated registries'.
+#[must_use]
+pub fn other_network_tags() -> &'static [(&'static str, Vec<(&'static str, &'static [u16])>)] {
+    OTHER.get().map_or(&[], Vec::as_slice)
+}
+
 /// Every tag of a registry as the client must be told: vanilla's, each
 /// replaced by its installed version, then the datapacks' own, by name.
 #[must_use]

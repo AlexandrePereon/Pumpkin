@@ -468,12 +468,6 @@ impl Server {
             &server.level_info.load().data_packs.enabled,
         );
         crate::data::datapack::worldgen_loader::install_biomes(&worldgen);
-        // Block tags next: datapack features name them.
-        crate::data::datapack::tag_extension_loader::install_from_packs(
-            &world_path,
-            &server.level_info.load().data_packs.enabled,
-        );
-
         let level_data = server.level_info.load_full();
         let mut dimension_definitions = std::collections::HashMap::new();
         server.datapack_manager.load_all_with_dimensions(
@@ -487,6 +481,27 @@ impl Server {
             dimension_definitions,
             &server.dimensions,
         )?;
+        // Tags next, once the datapack registries give their entries' ids: datapack
+        // features name block tags.
+        let datapacks = &server.datapack_manager;
+        let ids = |registry: &str, entry: &str| -> Option<u16> {
+            datapacks
+                .get_dynamic_registry_raw_id(registry, entry)
+                .and_then(|id| u16::try_from(id).ok())
+                .or_else(|| {
+                    crate::data::synced_registry_extension::registries()?
+                        .iter()
+                        .find(|r| r.id == registry)?
+                        .entries
+                        .iter()
+                        .find_map(|(name, id)| (*name == entry).then_some(*id))
+                })
+        };
+        crate::data::datapack::tag_extension_loader::install_from_packs(
+            &world_path,
+            &level_data.data_packs.enabled,
+            &ids,
+        );
 
         // Terrain-shaping worldgen files are read before the worlds, which build their
         // generators from them.

@@ -1,4 +1,6 @@
-//! Block, item and biome tags from datapacks.
+//! Datapack tags: block, item, biome, entity type, damage type and enchantment
+//! tags, and those of registries vanilla has no tags of (a mod's `mob_effect`
+//! tags, sent to the client only).
 //!
 //! Vanilla's tags are generated into `pumpkin_data::tag`. A datapack may
 //! extend them — adding its blocks to `minecraft:mineable/pickaxe` — or
@@ -18,12 +20,12 @@ use pumpkin_data::biome::Biome;
 use pumpkin_data::entity::EntityType;
 use pumpkin_data::item::Item;
 use pumpkin_data::tag::{RegistryKey, get_latest_map, get_tag_includes};
-use pumpkin_data::tag_extension::{self, ExtensionTag};
+use pumpkin_data::tag_extension::{self, ExtensionTag, OtherRegistryTags};
 use serde::Deserialize;
 use tracing::{info, warn};
 
 /// The registries whose tags are read, by their folder names under `tags/`.
-const REGISTRIES: [(&str, RegistryKey); 7] = [
+const REGISTRIES: [(&str, RegistryKey); 9] = [
     ("block", RegistryKey::Block),
     ("blocks", RegistryKey::Block),
     ("item", RegistryKey::Item),
@@ -31,6 +33,9 @@ const REGISTRIES: [(&str, RegistryKey); 7] = [
     ("worldgen/biome", RegistryKey::WorldgenBiome),
     ("entity_type", RegistryKey::EntityType),
     ("entity_types", RegistryKey::EntityType),
+    // Datapack registries: a pack's own entries take the ids Pumpkin sends them with.
+    ("damage_type", RegistryKey::DamageType),
+    ("enchantment", RegistryKey::Enchantment),
 ];
 
 #[derive(Deserialize)]
@@ -68,13 +73,23 @@ pub struct RawTags {
     tags: HashMap<RegistryKey, BTreeMap<String, Vec<Entry>>>,
     /// Tags whose last replacing file drops vanilla's entries too.
     replaced: HashSet<(RegistryKey, String)>,
+    /// Tags of registries outside [`RegistryKey`] that Fabric's registry sync
+    /// names (`synced_registry_extension`), by namespaced registry id.
+    other: BTreeMap<String, BTreeMap<String, Vec<Entry>>>,
 }
 
 impl RawTags {
     fn is_empty(&self) -> bool {
-        self.tags.values().all(BTreeMap::is_empty)
+        self.tags.values().all(BTreeMap::is_empty) && self.other.is_empty()
     }
 }
+
+/// The raw id an entry of a registry is sent with, for registries whose ids are
+/// only known at run time (damage types, enchantments, a mod's mob effects).
+pub type DynamicIds<'a> = &'a dyn Fn(&str, &str) -> Option<u16>;
+
+/// The raw ids of one registry outside [`RegistryKey`], by entry name.
+type OtherIds<'a> = &'a dyn Fn(&str) -> Option<u16>;
 
 /// Reads one namespace's `tags/` folder; returns how many tag files it held.
 fn load_tags_from_dir(namespace: &str, tags_dir: &Path, raw: &mut RawTags) -> usize {
@@ -83,6 +98,41 @@ fn load_tags_from_dir(namespace: &str, tags_dir: &Path, raw: &mut RawTags) -> us
         let dir = tags_dir.join(folder);
         if dir.is_dir() {
             count += load_recursive(namespace, &dir, &dir, key, raw);
+        }
+    }
+    count + load_other_registries(namespace, tags_dir, raw)
+}
+
+/// The folders of registries outside [`RegistryKey`] that the registry sync lists:
+/// their tags are read into [`RawTags::other`].
+fn load_other_registries(namespace: &str, tags_dir: &Path, raw: &mut RawTags) -> usize {
+    let Some(synced) = crate::data::synced_registry_extension::registries() else {
+        return 0;
+    };
+    let mut count = 0;
+    for registry in synced {
+        let folder = registry
+            .id
+            .strip_prefix("minecraft:")
+            .unwrap_or(registry.id);
+        let known = REGISTRIES.iter().any(|(f, _)| *f == folder)
+            || RegistryKey::ALL
+                .iter()
+                .any(|key| key.identifier_string() == folder);
+        let dir = tags_dir.join(folder);
+        if known || !dir.is_dir() {
+            continue;
+        }
+        let mut files = RawTags::default();
+        // Read as any registry's (the key only files them), then moved apart.
+        count += load_recursive(namespace, &dir, &dir, RegistryKey::Block, &mut files);
+        let tags = raw.other.entry(registry.id.to_owned()).or_default();
+        for (name, entries) in files.tags.remove(&RegistryKey::Block).unwrap_or_default() {
+            let tag = tags.entry(name.clone()).or_default();
+            if files.replaced.contains(&(RegistryKey::Block, name)) {
+                tag.clear();
+            }
+            tag.extend(entries);
         }
     }
     count
@@ -146,12 +196,13 @@ fn load_recursive(
     count
 }
 
-/// Reads the enabled packs' block, item and biome tags and installs them.
+/// Reads the enabled packs' tags and installs them.
 ///
-/// Packs apply in the order they are enabled. Called once at startup, before
-/// the worldgen loader: datapack features name block tags, a pack's own among
-/// them. Tags do not change on `/reload`, which also sends the client none.
-pub fn install_from_packs(world_path: &Path, enabled_packs: &[String]) {
+/// Packs apply in the order they are enabled. Called once at startup, after the
+/// datapack registries (`ids` gives their entries' raw ids) and before the
+/// worldgen loader: datapack features name block tags, a pack's own among them.
+/// Tags do not change on `/reload`, which also sends the client none.
+pub fn install_from_packs(world_path: &Path, enabled_packs: &[String], ids: DynamicIds<'_>) {
     let datapacks = world_path.join("datapacks");
     let mut raw = RawTags::default();
     for pack in enabled_packs {
@@ -181,17 +232,44 @@ pub fn install_from_packs(world_path: &Path, enabled_packs: &[String]) {
             }
         }
     }
-    install(&raw);
+    install(&raw, ids);
 }
 
 /// Resolves the tags read and installs them, once.
-fn install(raw: &RawTags) {
+fn install(raw: &RawTags, ids: DynamicIds<'_>) {
     if raw.is_empty() {
         return;
     }
     let mut tags = Vec::new();
     for (&key, files) in &raw.tags {
-        tags.extend(Resolver::new(key, files, &raw.replaced).resolve_all());
+        tags.extend(
+            Resolver::new(key, files, &raw.replaced)
+                .with_ids(ids)
+                .resolve_all(),
+        );
+    }
+    let no_replaced = HashSet::new();
+    let other: Vec<OtherRegistryTags> = raw
+        .other
+        .iter()
+        .map(|(registry, files)| {
+            let of_registry = |name: &str| ids(registry, name);
+            let mut resolver = Resolver::new(RegistryKey::Block, files, &no_replaced);
+            resolver.other = Some(&of_registry);
+            OtherRegistryTags {
+                registry: registry.clone(),
+                tags: resolver
+                    .resolve_all()
+                    .into_iter()
+                    .map(|tag| (tag.name, tag.ids))
+                    .collect(),
+            }
+        })
+        .collect();
+    if !other.is_empty()
+        && let Err(error) = tag_extension::install_other(other)
+    {
+        warn!("Could not install datapack tags of other registries: {error}");
     }
     let count = tags.len();
     match tag_extension::install(tags) {
@@ -219,6 +297,10 @@ struct Resolver<'a> {
     files: &'a BTreeMap<String, Vec<Entry>>,
     replaced: &'a HashSet<(RegistryKey, String)>,
     done: HashMap<String, Option<Members>>,
+    /// Raw ids of datapack registries' entries (by registry id, entry name).
+    ids: Option<DynamicIds<'a>>,
+    /// A registry outside [`RegistryKey`]: no vanilla tags, ids from this.
+    other: Option<OtherIds<'a>>,
 }
 
 impl<'a> Resolver<'a> {
@@ -232,10 +314,36 @@ impl<'a> Resolver<'a> {
             files,
             replaced,
             done: HashMap::new(),
+            ids: None,
+            other: None,
+        }
+    }
+
+    fn with_ids(mut self, ids: DynamicIds<'a>) -> Self {
+        self.ids = Some(ids);
+        self
+    }
+
+    /// Vanilla's tags of the registry (none for a registry outside [`RegistryKey`]).
+    fn vanilla(&self, name: &str) -> Option<&'static pumpkin_data::tag::Tag> {
+        if self.other.is_some() {
+            return None;
+        }
+        get_latest_map(self.key).get(name).copied()
+    }
+
+    fn includes(&self, name: &str) -> &'static [&'static str] {
+        if self.other.is_some() {
+            &[]
+        } else {
+            get_tag_includes(self.key, name)
         }
     }
 
     fn id_of(&self, name: &str) -> Option<u16> {
+        if let Some(other) = self.other {
+            return other(name);
+        }
         match self.key {
             RegistryKey::Block => Block::from_name(name).map(|block| block.id.as_u16()),
             RegistryKey::Item => Item::from_registry_key(name).map(|item| item.id),
@@ -245,6 +353,8 @@ impl<'a> Resolver<'a> {
                 Biome::from_name(name.strip_prefix("minecraft:").unwrap_or(name))
                     .map(|biome| u16::from(biome.id))
             }
+            RegistryKey::DamageType => self.ids.and_then(|ids| ids("minecraft:damage_type", name)),
+            RegistryKey::Enchantment => self.ids.and_then(|ids| ids("minecraft:enchantment", name)),
             _ => None,
         }
     }
@@ -252,8 +362,11 @@ impl<'a> Resolver<'a> {
     /// The tags the files define, and every vanilla tag that includes one of
     /// them, directly or not: its members change with them.
     fn affected(&self) -> BTreeSet<String> {
-        let vanilla = get_latest_map(self.key);
         let mut affected: BTreeSet<String> = self.files.keys().cloned().collect();
+        if self.other.is_some() {
+            return affected;
+        }
+        let vanilla = get_latest_map(self.key);
         loop {
             let before = affected.len();
             for name in vanilla.keys() {
@@ -322,12 +435,12 @@ impl<'a> Resolver<'a> {
         // Vanilla's entries, unless a datapack replaced the tag; and what the
         // tags it includes have gained since.
         if !self.replaced.contains(&(self.key, name.to_owned()))
-            && let Some(vanilla) = get_latest_map(self.key).get(name)
+            && let Some(vanilla) = self.vanilla(name)
         {
             for (value, id) in vanilla.0.iter().zip(vanilla.1) {
                 push(&mut members, (namespaced(value), *id));
             }
-            for include in get_tag_includes(self.key, name) {
+            for include in self.includes(name) {
                 for entry in self.resolve(include, stack)? {
                     push(&mut members, entry);
                 }
@@ -338,7 +451,7 @@ impl<'a> Resolver<'a> {
         for entry in files.get(name).into_iter().flatten() {
             if let Some(tag) = entry.id.strip_prefix('#') {
                 let tag = namespaced(tag);
-                let known = files.contains_key(&tag) || get_latest_map(self.key).contains_key(&tag);
+                let known = files.contains_key(&tag) || self.vanilla(&tag).is_some();
                 match known.then(|| self.resolve(&tag, stack)).flatten() {
                     Some(entries) => entries.into_iter().for_each(|e| push(&mut members, e)),
                     None if entry.required => {
