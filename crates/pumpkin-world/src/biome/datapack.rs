@@ -11,9 +11,8 @@
 //! `multi_noise` source with an inline `biomes` list gives that dimension's biome source
 //! ([`super::install_datapack_source`]); a `preset` one keeps the compiled tree.
 //!
-//! Not read: spawn costs (empty), weights of the natural spawns (Pumpkin's spawners have
-//! none), a dimension's other fields (its noise settings and dimension type stay those of
-//! the world).
+//! Not read: spawn costs (empty), a dimension's other fields (its noise settings and
+//! dimension type stay those of the world).
 
 use pumpkin_data::biome_extension;
 use pumpkin_data::chunk::{Biome, Parameter, ParameterPoint, SpawnGroups, Spawner};
@@ -148,6 +147,7 @@ fn build_biome(id: u8, name: &str, value: &Value, warn: &mut impl FnMut(&str)) -
 }
 
 /// One natural spawn entry: `{type, count, weight}`, `count` a number or a uniform range.
+/// `weight` is required, as in vanilla's codec.
 fn spawner(entry: &Value) -> Option<Spawner> {
     let r#type = entry.get("type")?.as_str()?;
     let int = |v: &Value| v.as_i64().and_then(|n| i32::try_from(n).ok());
@@ -169,6 +169,7 @@ fn spawner(entry: &Value) -> Option<Spawner> {
         r#type: leak(r#type.to_string()),
         min_count,
         max_count,
+        weight: entry.get("weight").and_then(int)?,
     })
 }
 
@@ -372,6 +373,7 @@ mod tests {
             ),
             (2, 4)
         );
+        assert_eq!(biome.spawners.creature[0].weight, 8);
         assert_eq!(biome.boolean_attributes.len(), 1);
         assert!(biome.features.is_empty() && biome.carvers.is_empty());
         let plains = build_biome(71, "minecraft:my_plains", &Value::Null, &mut |_: &str| {});
