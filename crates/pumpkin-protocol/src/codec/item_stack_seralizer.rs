@@ -2,6 +2,7 @@ use crate::VarInt;
 use crate::codec::data_component::{DataComponentCodec, deserialize, serialize};
 use crate::ser::{NetworkReadExt, NetworkWriteExt, ReadingError, WritingError};
 use pumpkin_data::data_component::DataComponent;
+use pumpkin_data::data_component_extension;
 use pumpkin_data::data_component_impl::{
     CustomDataImpl, CustomNameImpl, DataComponentImpl, ItemNameImpl,
 };
@@ -31,6 +32,13 @@ fn item_component_counts(stack: &ItemStack) -> Result<(VarInt, VarInt), WritingE
             to_add += 1;
         }
     }
+    for (_, bytes) in &stack.opaque_patch {
+        if bytes.is_none() {
+            to_remove += 1;
+        } else {
+            to_add += 1;
+        }
+    }
 
     let to_add = i32::try_from(to_add)
         .map_err(|_| WritingError::Message("Item stack patch is too large".into()))?;
@@ -45,6 +53,47 @@ fn item_component_counts(stack: &ItemStack) -> Result<(VarInt, VarInt), WritingE
     }
 
     Ok((VarInt(to_add), VarInt(to_remove)))
+}
+
+/// Writes the added extension components of `stack`, after the vanilla ones.
+/// `length_prefixed` selects the delimited form some packets use.
+///
+/// A value is refused when a length-prefixed reader would refuse it, so a
+/// stack never leaves the server in a shape it would not take back.
+fn write_opaque_added(
+    stack: &ItemStack,
+    length_prefixed: bool,
+    write: &mut impl NetworkWriteExt,
+) -> Result<(), WritingError> {
+    for (id, bytes) in &stack.opaque_patch {
+        if let Some(bytes) = bytes {
+            if bytes.len() > crate::MAX_PACKET_DATA_SIZE {
+                return Err(WritingError::Message("Component data too large".into()));
+            }
+            write.put_var_int(&VarInt(i32::from(*id)))?;
+            if length_prefixed {
+                let len = i32::try_from(bytes.len())
+                    .map_err(|_| WritingError::Message("Component data too large".into()))?;
+                write.put_var_int(&VarInt(len))?;
+            }
+            write.write_slice(bytes)?;
+        }
+    }
+    Ok(())
+}
+
+/// Writes the ids of the removed extension components of `stack`, after the
+/// vanilla ones.
+fn write_opaque_removed(
+    stack: &ItemStack,
+    write: &mut impl NetworkWriteExt,
+) -> Result<(), WritingError> {
+    for (id, bytes) in &stack.opaque_patch {
+        if bytes.is_none() {
+            write.put_var_int(&VarInt(i32::from(*id)))?;
+        }
+    }
+    Ok(())
 }
 
 fn serialize_item_stack_with_id(
@@ -69,12 +118,14 @@ fn serialize_item_stack_with_id(
                     serialize(*id, data.as_ref(), write)?;
                 }
             }
+            write_opaque_added(stack, false, write)?;
 
             for (id, data) in &stack.patch {
                 if data.is_none() {
                     write.put_var_int(&VarInt(i32::from(id.to_id())))?;
                 }
             }
+            write_opaque_removed(stack, write)?;
 
             Ok(())
         }
@@ -137,12 +188,14 @@ fn serialize_length_prefixed_item_stack_with_id(
                     write.write_slice(&comp_buf)?;
                 }
             }
+            write_opaque_added(stack, true, write)?;
 
             for (id, data) in &stack.patch {
                 if data.is_none() {
                     write.put_var_int(&VarInt(i32::from(id.to_id())))?;
                 }
             }
+            write_opaque_removed(stack, write)?;
 
             Ok(())
         }
@@ -178,7 +231,10 @@ fn serialize_item_cost_with_id(
 }
 
 fn read_component_id(read: &mut impl NetworkReadExt) -> Result<DataComponent, ReadingError> {
-    let id_val = read.get_var_int()?.0;
+    component_from_raw_id(read.get_var_int()?.0)
+}
+
+fn component_from_raw_id(id_val: i32) -> Result<DataComponent, ReadingError> {
     let id_u8 = id_val
         .try_into()
         .map_err(|_| ReadingError::Message(format!("Invalid component ID: {id_val}")))?;
@@ -186,28 +242,66 @@ fn read_component_id(read: &mut impl NetworkReadExt) -> Result<DataComponent, Re
         .ok_or_else(|| ReadingError::Message(format!("Unknown component ID: {id_val}")))
 }
 
+/// A component id read where a value may follow with its own length: a vanilla
+/// type, or a type of the runtime extension ([`data_component_extension`]),
+/// whose value is kept as bytes since the server has no codec for it.
+enum WireComponentId {
+    Vanilla(DataComponent),
+    Extension(u16),
+}
+
+/// Reads a component id for a length-prefixed patch. An id the extension has
+/// installed is accepted; anything else must be a vanilla id, as in
+/// [`read_component_id`].
+fn read_wire_component_id(read: &mut impl NetworkReadExt) -> Result<WireComponentId, ReadingError> {
+    let id_val = read.get_var_int()?.0;
+    match u16::try_from(id_val) {
+        Ok(id) if data_component_extension::is_extension(id_val) => {
+            Ok(WireComponentId::Extension(id))
+        }
+        _ => component_from_raw_id(id_val).map(WireComponentId::Vanilla),
+    }
+}
+
 /// Collects a component patch as it is read, keeping the last entry for a
 /// component id.
 ///
 /// Vanilla holds a patch in a map keyed by component, so a repeated id
 /// overwrites the earlier value and keeps the place it was first inserted at.
-struct PatchBuilder(Vec<(DataComponent, Option<Box<dyn DataComponentImpl>>)>);
+/// Extension components follow the same rule in their own list.
+struct PatchBuilder {
+    patch: Vec<(DataComponent, Option<Box<dyn DataComponentImpl>>)>,
+    opaque: Vec<(u16, Option<Box<[u8]>>)>,
+}
 
 impl PatchBuilder {
     fn with_capacity(capacity: usize) -> Self {
-        Self(Vec::with_capacity(capacity))
-    }
-
-    fn push(&mut self, id: DataComponent, data: Option<Box<dyn DataComponentImpl>>) {
-        if let Some((_, existing)) = self.0.iter_mut().find(|(seen, _)| *seen == id) {
-            *existing = data;
-        } else {
-            self.0.push((id, data));
+        Self {
+            patch: Vec::with_capacity(capacity),
+            opaque: Vec::new(),
         }
     }
 
-    fn finish(self) -> Vec<(DataComponent, Option<Box<dyn DataComponentImpl>>)> {
-        self.0
+    fn push(&mut self, id: DataComponent, data: Option<Box<dyn DataComponentImpl>>) {
+        if let Some((_, existing)) = self.patch.iter_mut().find(|(seen, _)| *seen == id) {
+            *existing = data;
+        } else {
+            self.patch.push((id, data));
+        }
+    }
+
+    fn push_opaque(&mut self, id: u16, data: Option<Box<[u8]>>) {
+        if let Some((_, existing)) = self.opaque.iter_mut().find(|(seen, _)| *seen == id) {
+            *existing = data;
+        } else {
+            self.opaque.push((id, data));
+        }
+    }
+
+    fn into_stack(self, item_count: u8, item: &'static Item) -> ItemStack {
+        let mut stack = ItemStack::new_with_component(item_count, item, self.patch);
+        stack.opaque_patch = self.opaque;
+        stack
     }
 }
 
@@ -267,10 +361,9 @@ fn decode_component(
     }
 }
 
-fn read_length_prefixed_component(
-    read: &mut impl NetworkReadExt,
-) -> Result<(DataComponent, Box<dyn DataComponentImpl>), ReadingError> {
-    let id = read_component_id(read)?;
+/// Reads the length in front of a component value, within the bounds every
+/// length-prefixed value must respect.
+fn read_component_length(read: &mut impl NetworkReadExt) -> Result<usize, ReadingError> {
     let byte_len = read.get_var_int()?.0;
     let byte_len: usize = byte_len
         .try_into()
@@ -278,6 +371,22 @@ fn read_length_prefixed_component(
     if byte_len > crate::MAX_PACKET_DATA_SIZE {
         return Err(ReadingError::TooLarge("Component data too large".into()));
     }
+    Ok(byte_len)
+}
+
+/// Reads a length-prefixed value of an extension component as raw bytes.
+fn read_length_prefixed_bytes(read: &mut impl NetworkReadExt) -> Result<Box<[u8]>, ReadingError> {
+    let byte_len = read_component_length(read)?;
+    let mut bytes = vec![0u8; byte_len];
+    read.read_bytes_to_buf(&mut bytes)?;
+    Ok(bytes.into_boxed_slice())
+}
+
+fn read_length_prefixed_component(
+    id: DataComponent,
+    read: &mut impl NetworkReadExt,
+) -> Result<Box<dyn DataComponentImpl>, ReadingError> {
+    let byte_len = read_component_length(read)?;
 
     let component_impl = if byte_len <= 256 {
         let mut stack_buf = [0u8; 256];
@@ -290,7 +399,7 @@ fn read_length_prefixed_component(
         decode_component(id, &component_data)?
     };
 
-    Ok((id, component_impl))
+    Ok(component_impl)
 }
 
 impl ItemStackSerializer<'_> {
@@ -346,13 +455,10 @@ impl ItemStackSerializer<'_> {
             .try_into()
             .map_err(|_| ReadingError::Message("Invalid item id!".into()))?;
 
-        Ok(ItemStackSerializer(Cow::Owned(
-            ItemStack::new_with_component(
-                item_count_u8,
-                Item::from_id(item_id_u16).unwrap_or(&Item::AIR),
-                patch.finish(),
-            ),
-        )))
+        Ok(ItemStackSerializer(Cow::Owned(patch.into_stack(
+            item_count_u8,
+            Item::from_id(item_id_u16).unwrap_or(&Item::AIR),
+        ))))
     }
 
     pub fn read_with_version(
@@ -496,7 +602,7 @@ impl ItemStackSerializer<'_> {
             .try_into()
             .map_err(|_| ReadingError::Message("Invalid item count!".into()))?;
 
-        let stack = ItemStack::new_with_component(item_count_u8, item, patch.finish());
+        let stack = patch.into_stack(item_count_u8, item);
         if stack.is_empty() {
             return Err(ReadingError::Message(
                 "Can't read empty item stack template".into(),
@@ -542,13 +648,26 @@ impl ItemStackSerializer<'_> {
 
         let mut patch = PatchBuilder::with_capacity(total_components as usize);
 
+        // Every value here carries its length, so an extension component, whose
+        // format only the mod knows, is kept as bytes instead of failing. The
+        // count, id and length bounds apply to it as to a vanilla one.
         for _ in 0..num_to_add {
-            let (id, component_impl) = read_length_prefixed_component(read)?;
-            patch.push(id, Some(component_impl));
+            match read_wire_component_id(read)? {
+                WireComponentId::Vanilla(id) => {
+                    let component_impl = read_length_prefixed_component(id, read)?;
+                    patch.push(id, Some(component_impl));
+                }
+                WireComponentId::Extension(id) => {
+                    patch.push_opaque(id, Some(read_length_prefixed_bytes(read)?));
+                }
+            }
         }
 
         for _ in 0..num_to_remove {
-            patch.push(read_component_id(read)?, None);
+            match read_wire_component_id(read)? {
+                WireComponentId::Vanilla(id) => patch.push(id, None),
+                WireComponentId::Extension(id) => patch.push_opaque(id, None),
+            }
         }
 
         let item_id_u16 = item_id
@@ -556,13 +675,10 @@ impl ItemStackSerializer<'_> {
             .try_into()
             .map_err(|_| ReadingError::Message("Invalid item id!".into()))?;
 
-        Ok(ItemStackSerializer(Cow::Owned(
-            ItemStack::new_with_component(
-                item_count_u8,
-                Item::from_id(item_id_u16).unwrap_or(&Item::AIR),
-                patch.finish(),
-            ),
-        )))
+        Ok(ItemStackSerializer(Cow::Owned(patch.into_stack(
+            item_count_u8,
+            Item::from_id(item_id_u16).unwrap_or(&Item::AIR),
+        ))))
     }
 
     pub fn write_with_version(
@@ -655,12 +771,14 @@ impl ItemStackSerializer<'_> {
                 serialize(*id, data.as_ref(), write)?;
             }
         }
+        write_opaque_added(self.0.as_ref(), false, write)?;
 
         for (id, data) in &self.0.patch {
             if data.is_none() {
                 write.put_var_int(&VarInt(i32::from(id.to_id())))?;
             }
         }
+        write_opaque_removed(self.0.as_ref(), write)?;
 
         Ok(())
     }
@@ -803,8 +921,13 @@ impl OptionalItemStackHash {
                 .patch
                 .iter()
                 .filter(|(_, data)| data.is_none())
-                .count();
-            let to_add = other.patch.len() - to_remove;
+                .count()
+                + other
+                    .opaque_patch
+                    .iter()
+                    .filter(|(_, data)| data.is_none())
+                    .count();
+            let to_add = other.patch.len() + other.opaque_patch.len() - to_remove;
             if to_add != hash.components.added.len() || to_remove != hash.components.removed.len() {
                 return false;
             }
@@ -825,6 +948,23 @@ impl OptionalItemStackHash {
                 } else if !claim_matching(&hash.components.removed, &mut removed_claimed, |id| {
                     *id == wire_id
                 }) {
+                    return false;
+                }
+            }
+            // The server cannot compute the hash of a value it has no codec for,
+            // so an extension component pairs off with an entry of its id alone.
+            for (other_id, data) in &other.opaque_patch {
+                let wire_id = VarInt(i32::from(*other_id));
+                let claimed = if data.is_some() {
+                    claim_matching(&hash.components.added, &mut added_claimed, |(id, _)| {
+                        *id == wire_id
+                    })
+                } else {
+                    claim_matching(&hash.components.removed, &mut removed_claimed, |id| {
+                        *id == wire_id
+                    })
+                };
+                if !claimed {
                     return false;
                 }
             }
@@ -1343,5 +1483,199 @@ mod tests {
             .unwrap()
             .to_stack();
         assert_eq!(stack.patch.len(), 1);
+    }
+
+    /// Installs the data component extension once for the test binary (it is a
+    /// process-wide `OnceLock`) and returns its one type's raw id. Installing it
+    /// changes no other test: every reader that cannot keep an extension value as
+    /// bytes still refuses its id.
+    fn extension_id() -> u16 {
+        use pumpkin_data::data_component_extension::{self, VANILLA_COUNT};
+        static INSTALL: std::sync::Once = std::sync::Once::new();
+        INSTALL.call_once(|| {
+            data_component_extension::install(vec![(VANILLA_COUNT, "pumpkinverse_test:charge")])
+                .expect("contiguous ids install");
+        });
+        VANILLA_COUNT
+    }
+
+    fn read_prefixed(bytes: &[u8]) -> Result<ItemStack, ReadingError> {
+        let mut rest = bytes;
+        ItemStackSerializer::read_length_prefixed_optional(&mut rest)
+            .map(ItemStackSerializer::to_stack)
+    }
+
+    #[test]
+    fn an_extension_component_round_trips_as_opaque_bytes() {
+        let id = extension_id();
+        let wire_id = i32::from(id);
+        let stone = Item::STONE.id;
+        let wire = length_prefixed_stack_bytes(1, stone, &[(wire_id, vec![5])], &[]);
+
+        let stack = read_prefixed(&wire).expect("an installed extension component is accepted");
+        assert!(stack.patch.is_empty());
+        assert_eq!(
+            stack.opaque_patch,
+            vec![(id, Some(Box::from([5u8].as_slice())))]
+        );
+
+        let version = JavaMinecraftVersion::V_26_3;
+        let serializer = ItemStackSerializer(Cow::Borrowed(&stack));
+
+        // Delimited form: byte-identical to what the client sent.
+        let mut delimited = Vec::new();
+        serializer
+            .write_length_prefixed_with_version(&mut delimited, &version)
+            .unwrap();
+        assert_eq!(delimited, wire);
+
+        // Plain form (server to client) and template: the same, without the
+        // value's length.
+        let mut plain = Vec::new();
+        serializer.write_with_version(&mut plain, &version).unwrap();
+        assert_eq!(plain, stack_bytes(1, stone, &[(wire_id, vec![5])], &[]));
+        let mut template = Vec::new();
+        serializer.write_template0(&mut template, &version).unwrap();
+        assert_eq!(
+            template,
+            template_bytes(stone, 1, &[(wire_id, vec![5])], &[])
+        );
+
+        // The plain readers cannot know where the value ends: still refused.
+        assert!(ItemStackSerializer::read(&mut plain.as_slice()).is_err());
+        assert!(ItemStackSerializer::read_template0(&mut template.as_slice(), &version).is_err());
+    }
+
+    #[test]
+    fn an_extension_component_keeps_the_wire_bounds() {
+        let wire_id = i32::from(extension_id());
+        let stone = Item::STONE.id;
+
+        // An id past the installed types is refused like any unknown id.
+        assert!(
+            read_prefixed(&length_prefixed_stack_bytes(
+                1,
+                stone,
+                &[(wire_id + 1, vec![5])],
+                &[]
+            ))
+            .is_err()
+        );
+        assert!(
+            read_prefixed(&length_prefixed_stack_bytes(1, stone, &[], &[wire_id + 1])).is_err()
+        );
+
+        // A negative or oversized length is refused, as for a vanilla value.
+        for len in [-1, i32::try_from(crate::MAX_PACKET_DATA_SIZE).unwrap() + 1] {
+            let mut bytes = Vec::new();
+            for value in [1, i32::from(stone), 1, 0, wire_id, len] {
+                bytes.put_var_int(&VarInt(value)).unwrap();
+            }
+            assert!(read_prefixed(&bytes).is_err(), "length {len}");
+        }
+
+        // Extension entries count towards the component limit, read and written.
+        let body = component_body(
+            DataComponent::Damage,
+            DamageImpl { damage: 1 }.to_dyn().as_ref(),
+        );
+        let damage = i32::from(DataComponent::Damage.to_id());
+        let mut added: Vec<_> = (0..MAX_COMPONENTS)
+            .map(|_| (damage, body.clone()))
+            .collect();
+        added.push((wire_id, vec![5]));
+        assert!(read_prefixed(&length_prefixed_stack_bytes(1, stone, &added, &[])).is_err());
+
+        let version = JavaMinecraftVersion::V_26_3;
+        let mut full = ItemStack::new_with_component(
+            1,
+            &Item::STONE,
+            (0..MAX_COMPONENTS)
+                .map(|_| {
+                    (
+                        DataComponent::Damage,
+                        Some(DamageImpl { damage: 1 }.to_dyn()),
+                    )
+                })
+                .collect(),
+        );
+        assert!(
+            ItemStackSerializer(Cow::Borrowed(&full))
+                .write_with_version(&mut Vec::new(), &version)
+                .is_ok()
+        );
+        full.opaque_patch.push((extension_id(), None));
+        let serializer = ItemStackSerializer(Cow::Borrowed(&full));
+        assert!(
+            serializer
+                .write_with_version(&mut Vec::new(), &version)
+                .is_err()
+        );
+        assert!(
+            serializer
+                .write_length_prefixed_with_version(&mut Vec::new(), &version)
+                .is_err()
+        );
+        assert!(
+            serializer
+                .write_template0(&mut Vec::new(), &version)
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn an_extension_component_named_twice_keeps_the_last_entry() {
+        let id = extension_id();
+        let wire_id = i32::from(id);
+        let stone = Item::STONE.id;
+
+        let twice =
+            length_prefixed_stack_bytes(1, stone, &[(wire_id, vec![5]), (wire_id, vec![7])], &[]);
+        assert_eq!(
+            read_prefixed(&twice).unwrap().opaque_patch,
+            vec![(id, Some(Box::from([7u8].as_slice())))]
+        );
+
+        // a removal of it comes last and wins
+        let removed = length_prefixed_stack_bytes(1, stone, &[(wire_id, vec![5])], &[wire_id]);
+        assert_eq!(
+            read_prefixed(&removed).unwrap().opaque_patch,
+            vec![(id, None)]
+        );
+    }
+
+    #[test]
+    fn a_hash_matches_an_extension_component_by_id_one_entry_each() {
+        let id = extension_id();
+        let ext = VarInt(i32::from(id));
+        let hash_of = |added: Vec<(VarInt, i32)>, removed: Vec<VarInt>| {
+            OptionalItemStackHash(Some(ItemStackHash {
+                item_id: VarInt::from(Item::STONE.id),
+                count: VarInt(1),
+                components: ItemComponentHash { added, removed },
+            }))
+        };
+        let stack_of = |opaque_patch| {
+            let mut stack = ItemStack::new(1, &Item::STONE);
+            stack.opaque_patch = opaque_patch;
+            stack
+        };
+        let set = stack_of(vec![(id, Some(Box::from([5u8].as_slice())))]);
+        let removed = stack_of(vec![(id, None)]);
+
+        // The server has no codec for the value, so any hash stands for it.
+        assert!(hash_of(vec![(ext, 0x1234_5678)], Vec::new()).hash_equals(&set));
+        assert!(!hash_of(vec![(VarInt(ext.0 + 1), 0)], Vec::new()).hash_equals(&set));
+        assert!(!hash_of(Vec::new(), vec![ext]).hash_equals(&set));
+        assert!(hash_of(Vec::new(), vec![ext]).hash_equals(&removed));
+        assert!(!hash_of(vec![(ext, 0)], Vec::new()).hash_equals(&ItemStack::new(1, &Item::STONE)));
+
+        let doubled = stack_of(vec![
+            (id, Some(Box::from([5u8].as_slice()))),
+            (id, Some(Box::from([9u8].as_slice()))),
+        ]);
+        let damage = VarInt::from(DataComponent::Damage.to_id());
+        assert!(!hash_of(vec![(ext, 0), (damage, 0)], Vec::new()).hash_equals(&doubled));
+        assert!(hash_of(vec![(ext, 0), (ext, 1)], Vec::new()).hash_equals(&doubled));
     }
 }
