@@ -46,6 +46,26 @@ pub fn parse_recipe(namespace: &str, name: &str, json_str: &str) -> Option<Dynam
     }
 }
 
+/// A recipe file whose type is not a vanilla one (a mod's own serializer), kept whole for
+/// whoever handles that type: `None` for a vanilla type, or a file that is not a recipe.
+#[must_use]
+pub fn parse_raw_recipe(
+    namespace: &str,
+    name: &str,
+    json_str: &str,
+) -> Option<crate::server::recipe::RawRecipe> {
+    let json: Value = serde_json::from_str(json_str).ok()?;
+    let recipe_type = json.get("type")?.as_str()?;
+    if !recipe_type.contains(':') || recipe_type.starts_with("minecraft:") {
+        return None;
+    }
+    Some(crate::server::recipe::RawRecipe {
+        id: format!("{namespace}:{name}"),
+        recipe_type: recipe_type.to_owned(),
+        json,
+    })
+}
+
 fn normalize_id(id: &str) -> String {
     if id.contains(':') {
         id.to_string()
@@ -416,6 +436,18 @@ fn parse_smithing_trim(recipe_id: String, value: &Value) -> Option<OwnedSmithing
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_mod_recipe_type_is_kept_whole() {
+        let json = r#"{"type": "farmersdelight:cooking", "ingredients": ["minecraft:carrot"]}"#;
+        assert!(parse_recipe("farmersdelight", "cooking/x", json).is_none());
+        let raw = parse_raw_recipe("farmersdelight", "cooking/x", json).expect("kept");
+        assert_eq!(raw.id, "farmersdelight:cooking/x");
+        assert_eq!(raw.recipe_type, "farmersdelight:cooking");
+        assert!(raw.json.get("ingredients").is_some());
+        let vanilla = r#"{"type": "minecraft:smelting", "ingredient": "minecraft:sand"}"#;
+        assert!(parse_raw_recipe("minecraft", "glass", vanilla).is_none());
+    }
 
     #[test]
     fn parse_shaped_recipe() {

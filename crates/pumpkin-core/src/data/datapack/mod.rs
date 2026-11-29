@@ -268,6 +268,7 @@ impl DatapackManager {
         structure_loader::clear_dynamic_worldgen_data();
         let mut loaded_packs_vec = Vec::new();
         let mut all_recipes: Vec<DynamicRecipe> = Vec::new();
+        let mut raw_recipes: Vec<crate::server::recipe::RawRecipe> = Vec::new();
         let mut all_functions: HashMap<String, Vec<String>> = HashMap::new();
         let function_count = function_loader::load_test_functions(&mut all_functions);
         if function_count > 0 {
@@ -319,6 +320,7 @@ impl DatapackManager {
 
         let mut acc = PackContentAccumulators {
             recipes: &mut all_recipes,
+            raw_recipes: &mut raw_recipes,
             functions: &mut all_functions,
             function_tags: &mut all_function_tags,
             test_instances: &mut all_test_instances,
@@ -346,6 +348,7 @@ impl DatapackManager {
         let damage_type_registry = build_damage_type_registry(all_damage_type_defs);
 
         recipe_manager.set_recipes(all_recipes);
+        recipe_manager.set_raw_recipes(raw_recipes);
         *self
             .loaded_packs
             .write()
@@ -1883,6 +1886,8 @@ fn build_damage_type_registry(
 
 struct PackContentAccumulators<'a> {
     recipes: &'a mut Vec<DynamicRecipe>,
+    /// Recipes of types not modelled here (a mod's own), kept whole.
+    raw_recipes: &'a mut Vec<crate::server::recipe::RawRecipe>,
     functions: &'a mut HashMap<String, Vec<String>>,
     function_tags: &'a mut HashMap<String, Vec<String>>,
     test_instances: &'a mut TestInstanceRegistry,
@@ -2080,6 +2085,7 @@ fn load_pack_contents(
                         &namespace,
                         &recipe_dir,
                         acc.recipes,
+                        acc.raw_recipes,
                         &mut counts.recipes,
                     );
                 }
@@ -2760,6 +2766,7 @@ fn load_recipes_recursive(
     base_dir: &Path,
     current_dir: &Path,
     all_recipes: &mut Vec<DynamicRecipe>,
+    raw_recipes: &mut Vec<crate::server::recipe::RawRecipe>,
     count: &mut usize,
 ) {
     let Ok(entries) = fs::read_dir(current_dir) else {
@@ -2768,7 +2775,7 @@ fn load_recipes_recursive(
     for entry in entries.flatten() {
         let path = entry.path();
         if path.is_dir() {
-            load_recipes_recursive(namespace, base_dir, &path, all_recipes, count);
+            load_recipes_recursive(namespace, base_dir, &path, all_recipes, raw_recipes, count);
         } else if path
             .extension()
             .is_some_and(|ext| ext.eq_ignore_ascii_case("json"))
@@ -2782,10 +2789,16 @@ fn load_recipes_recursive(
                 .to_string_lossy()
                 .replace('\\', "/");
 
-            if let Ok(content) = read_json_file(&path)
-                && let Some(recipe) = recipe_loader::parse_recipe(namespace, &recipe_name, &content)
-            {
+            let Ok(content) = read_json_file(&path) else {
+                continue;
+            };
+            if let Some(recipe) = recipe_loader::parse_recipe(namespace, &recipe_name, &content) {
                 all_recipes.push(recipe);
+                *count += 1;
+            } else if let Some(raw) =
+                recipe_loader::parse_raw_recipe(namespace, &recipe_name, &content)
+            {
+                raw_recipes.push(raw);
                 *count += 1;
             }
         }
@@ -2796,9 +2809,10 @@ fn load_recipes_from_dir(
     namespace: &str,
     dir: &Path,
     all_recipes: &mut Vec<DynamicRecipe>,
+    raw_recipes: &mut Vec<crate::server::recipe::RawRecipe>,
     count: &mut usize,
 ) {
-    load_recipes_recursive(namespace, dir, dir, all_recipes, count);
+    load_recipes_recursive(namespace, dir, dir, all_recipes, raw_recipes, count);
 }
 #[cfg(test)]
 mod tests {
@@ -3391,8 +3405,10 @@ mod tests {
         let mut item_modifiers = std::collections::HashMap::new();
         let mut slot_sources = std::collections::HashMap::new();
         let mut tags = std::collections::HashMap::new();
+        let mut raw_recipes = Vec::new();
         let mut acc = super::PackContentAccumulators {
             recipes: &mut recipes,
+            raw_recipes: &mut raw_recipes,
             functions: &mut functions,
             function_tags: &mut function_tags,
             test_instances: &mut test_instances,
@@ -3453,8 +3469,11 @@ mod tests {
         let mut slot_sources = std::collections::HashMap::new();
         let mut tags = std::collections::HashMap::new();
 
+        let mut raw_recipes = Vec::new();
+
         let mut acc = super::PackContentAccumulators {
             recipes: &mut recipes,
+            raw_recipes: &mut raw_recipes,
             functions: &mut functions,
             function_tags: &mut function_tags,
             test_instances: &mut test_instances,
@@ -3538,8 +3557,11 @@ mod tests {
             let mut slot_sources = std::collections::HashMap::new();
             let mut tags = std::collections::HashMap::new();
 
+            let mut raw_recipes = Vec::new();
+
             let mut acc = super::PackContentAccumulators {
                 recipes: &mut recipes,
+                raw_recipes: &mut raw_recipes,
                 functions: &mut functions,
                 function_tags: &mut function_tags,
                 test_instances: &mut test_instances,
