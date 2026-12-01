@@ -122,6 +122,9 @@ struct DumpEntity {
     saveable: bool,
     category: String,
     can_spawn_far_from_player: bool,
+    /// Vanilla's `EntityType.Builder` default when an older dump lacks it.
+    #[serde(default = "allowed_in_peaceful_default")]
+    allowed_in_peaceful: bool,
     client_tracking_range: u32,
     update_interval: u32,
     track_deltas: bool,
@@ -212,6 +215,10 @@ pub fn install_from_dump(dir: &Path) {
     }
 }
 
+const fn allowed_in_peaceful_default() -> bool {
+    true
+}
+
 fn build(name: &str, entity: &DumpEntity) -> Result<(EntityType, ModSounds), String> {
     let attributes = entity
         .attributes
@@ -261,6 +268,7 @@ fn build(name: &str, entity: &DumpEntity) -> Result<(EntityType, ModSounds), Str
         fire_immune: entity.fire_immune,
         category: category(&entity.category)?,
         can_spawn_far_from_player: entity.can_spawn_far_from_player,
+        allowed_in_peaceful: entity.allowed_in_peaceful,
         client_tracking_range: entity.client_tracking_range,
         update_interval: entity.update_interval,
         track_deltas: entity.track_deltas,
