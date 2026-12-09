@@ -252,6 +252,14 @@ impl GenerationCache for DynCache<'_> {
         self.0.get_fluid_and_fluid_state(position)
     }
 
+    fn get_sky_light_level(&self, pos: &BlockPos) -> u8 {
+        self.0.get_sky_light_level(pos)
+    }
+
+    fn get_block_light_level(&self, pos: &BlockPos) -> u8 {
+        self.0.get_block_light_level(pos)
+    }
+
     fn set_block_state(&mut self, pos: &Vector3<i32>, block_state: &BlockState) {
         self.0.set_block_state(pos, block_state);
     }
