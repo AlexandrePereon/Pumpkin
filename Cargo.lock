@@ -5168,6 +5168,7 @@ dependencies = [
  "pumpkin-protocol",
  "pumpkin-util",
  "pumpkin-world",
+ "regex",
  "serde_json",
  "tracing",
  "uuid",
