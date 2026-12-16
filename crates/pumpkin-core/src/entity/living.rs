@@ -3333,12 +3333,7 @@ impl LivingEntity {
                     .unwrap_or_else(std::sync::PoisonError::into_inner)
                     .take()
             })
-            .unwrap_or_else(|| {
-                format!(
-                    "minecraft:entities/{}",
-                    self.get_entity().entity_type.resource_name
-                )
-            });
+            .unwrap_or_else(|| default_loot_table(self.get_entity().entity_type.resource_name));
         let world = self.entity.world.load();
         if let Some(loot_table) = world.get_loot_table(&key) {
             let seed = mob
@@ -5715,6 +5710,38 @@ fn update_effect(chain: &mut Vec<Effect>, index: usize, take_over: &Effect) -> b
 #[must_use]
 pub(crate) const fn ends_within(duration: i32, ticks: i32) -> bool {
     duration != INFINITE_DURATION && duration <= ticks
+}
+
+/// An entity type's own loot table, vanilla's `EntityType.getDefaultLootTable`:
+/// `<namespace>:entities/<path>`. A type installed at runtime names its namespace in
+/// `resource_name` (`entity_type_extension`); a vanilla one is `minecraft`'s.
+fn default_loot_table(resource_name: &str) -> String {
+    let (namespace, path) = resource_name
+        .split_once(':')
+        .unwrap_or(("minecraft", resource_name));
+    format!("{namespace}:entities/{path}")
+}
+
+#[cfg(test)]
+mod default_loot_table_tests {
+    use super::default_loot_table;
+    use pumpkin_data::entity::EntityType;
+
+    #[test]
+    fn vanilla_type_is_minecraft_s() {
+        assert_eq!(
+            default_loot_table(EntityType::PIG.resource_name),
+            "minecraft:entities/pig"
+        );
+    }
+
+    #[test]
+    fn runtime_type_keeps_its_namespace() {
+        assert_eq!(
+            default_loot_table("mutantmonsters:mutant_creeper"),
+            "mutantmonsters:entities/mutant_creeper"
+        );
+    }
 }
 
 const fn has_remaining_duration(effect: &Effect) -> bool {
