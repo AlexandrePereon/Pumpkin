@@ -42,7 +42,13 @@ const REGISTRIES: [(&str, RegistryKey); 9] = [
 struct TagFile {
     #[serde(default)]
     replace: bool,
+    #[serde(default)]
     values: Vec<TagValue>,
+    /// Fabric API's tag removal (`fabric-tag-api-v1`, `TagRemovalInternals`): entries
+    /// taken out of the tag after this file's own values, each optional. A later
+    /// pack's values add them back. `NeoForge`'s `remove` is not read: Fabric ignores it.
+    #[serde(rename = "fabric:remove", default)]
+    remove: Vec<TagValue>,
 }
 
 #[derive(Deserialize)]
@@ -64,6 +70,8 @@ const fn required_by_default() -> bool {
 struct Entry {
     id: String,
     required: bool,
+    /// A `fabric:remove` entry: what it names leaves the members built so far.
+    remove: bool,
 }
 
 /// Tag files read so far, per registry and tag, in pack order: a file that
@@ -188,8 +196,24 @@ fn load_recursive(
             raw.replaced.insert((key, name));
         }
         tag.extend(file.values.into_iter().map(|value| match value {
-            TagValue::Id(id) => Entry { id, required: true },
-            TagValue::Entry { id, required } => Entry { id, required },
+            TagValue::Id(id) => Entry {
+                id,
+                required: true,
+                remove: false,
+            },
+            TagValue::Entry { id, required } => Entry {
+                id,
+                required,
+                remove: false,
+            },
+        }));
+        // Fabric turns each removal into an optional entry placed after the file's own.
+        tag.extend(file.remove.into_iter().map(|value| match value {
+            TagValue::Id(id) | TagValue::Entry { id, .. } => Entry {
+                id,
+                required: false,
+                remove: true,
+            },
         }));
         count += 1;
     }
@@ -449,6 +473,25 @@ impl<'a> Resolver<'a> {
 
         let files = self.files;
         for entry in files.get(name).into_iter().flatten() {
+            if entry.remove {
+                let removed: Vec<u16> = if let Some(tag) = entry.id.strip_prefix('#') {
+                    let tag = namespaced(tag);
+                    let known = files.contains_key(&tag) || self.vanilla(&tag).is_some();
+                    known
+                        .then(|| self.resolve(&tag, stack))
+                        .flatten()
+                        .unwrap_or_default()
+                        .into_iter()
+                        .map(|(_, id)| id)
+                        .collect()
+                } else {
+                    self.id_of(&namespaced(&entry.id)).into_iter().collect()
+                };
+                // A vanilla tag including this one keeps a removed vanilla member: the
+                // generated tags are flattened, so its own entries cannot be told apart.
+                members.retain(|(_, id)| !removed.contains(id));
+                continue;
+            }
             if let Some(tag) = entry.id.strip_prefix('#') {
                 let tag = namespaced(tag);
                 let known = files.contains_key(&tag) || self.vanilla(&tag).is_some();
@@ -490,7 +533,42 @@ mod tests {
         Entry {
             id: id.to_owned(),
             required,
+            remove: false,
         }
+    }
+
+    fn removal(id: &str) -> Entry {
+        Entry {
+            id: id.to_owned(),
+            required: false,
+            remove: true,
+        }
+    }
+
+    #[test]
+    fn fabric_removals_take_entries_out_after_the_files_own() {
+        let stone = Block::STONE.id.as_u16();
+        let oak = Block::OAK_LOG.id.as_u16();
+        let files = BTreeMap::from([(
+            "minecraft:oak_logs".to_owned(),
+            vec![
+                entry("stone", true),
+                removal("minecraft:oak_log"),
+                removal("othermod:missing"),
+            ],
+        )]);
+        let tags = resolve(&files, &HashSet::new());
+        let tag = ids(&tags, "minecraft:oak_logs").unwrap();
+        assert!(tag.contains(&stone));
+        assert!(!tag.contains(&oak));
+
+        // A later pack's value adds it back.
+        let files = BTreeMap::from([(
+            "minecraft:oak_logs".to_owned(),
+            vec![removal("minecraft:oak_log"), entry("minecraft:oak_log", true)],
+        )]);
+        let tags = resolve(&files, &HashSet::new());
+        assert!(ids(&tags, "minecraft:oak_logs").unwrap().contains(&oak));
     }
 
     fn resolve(
