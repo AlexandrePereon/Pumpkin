@@ -2435,6 +2435,33 @@ pub trait Mob: EntityBase + Send + Sync {
     /// Runs when the mob dies, before the death effects, where vanilla subclasses override `die`.
     fn on_die(&self, _source: Option<&dyn EntityBase>) {}
 
+    /// Whether the mob's `die` replaces vanilla's (a subclass overriding `die` that may not
+    /// call `super.die`): the death sound plays, [`Mob::mob_die`] runs instead of
+    /// [`LivingEntity::on_death`]'s effects, and [`LivingEntity::die_as_vanilla`] is its
+    /// `super.die`.
+    fn replaces_die(&self) -> bool {
+        false
+    }
+
+    /// A [`Mob::replaces_die`] mob's `die`, with the damage that killed it.
+    fn mob_die(
+        &self,
+        _damage_type: DamageType,
+        _source: Option<&dyn EntityBase>,
+        _cause: Option<&dyn EntityBase>,
+    ) {
+    }
+
+    /// Whether the mob's `tickDeath` replaces vanilla's (a subclass with a death animation of
+    /// its own): [`Mob::mob_tick_death`] runs each tick while it is dead, and
+    /// [`LivingEntity::tick_death_as_vanilla`] is its `super.tickDeath`.
+    fn replaces_tick_death(&self) -> bool {
+        false
+    }
+
+    /// A [`Mob::replaces_tick_death`] mob's `tickDeath`.
+    fn mob_tick_death(&self) {}
+
     fn get_preferred_weapon_type(&self) -> Option<&'static pumpkin_data::tag::Tag> {
         None
     }

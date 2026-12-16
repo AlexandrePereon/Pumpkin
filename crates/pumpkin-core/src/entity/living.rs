@@ -2931,7 +2931,6 @@ impl LivingEntity {
     /// flow: stop movement input, attribute the kill, drop loot, broadcast the
     /// `Death` (3) entity event, and hand out XP. Safe to call on every lethal
     /// damage event; only the first call has an effect.
-    #[allow(clippy::too_many_lines)]
     pub fn on_death(
         &self,
         damage_type: DamageType,
@@ -2947,7 +2946,77 @@ impl LivingEntity {
             .compare_exchange(false, true, Relaxed, Relaxed)
             .is_ok()
         {
-            if let Some(mob) = dyn_self.get_mob() {
+            if let Some(mob) = dyn_self.get_mob()
+                && mob.replaces_die()
+            {
+                // Vanilla's `hurtServer` plays the death sound, then calls `die`.
+                self.make_voice_sound(&*dyn_self, self.death_sound(&*dyn_self));
+                mob.mob_die(damage_type, source, cause);
+                return;
+            }
+            self.die_as_vanilla(damage_type, source, cause);
+        }
+    }
+
+    /// Vanilla `LivingEntity.tickDeath`: what a [`Mob::replaces_tick_death`] mob's
+    /// `super.tickDeath` runs.
+    pub fn tick_death_as_vanilla(&self) {
+        {
+            let time = self
+                .death_time
+                .fetch_update(Relaxed, Relaxed, |time| Some(time.saturating_add(1)))
+                .unwrap_or_else(|time| time)
+                .saturating_add(1);
+            if self.entity.entity_type == &EntityType::PLAYER {
+                // Bedrock keeps a dead remote player actor in its death pose.
+                // Remove Java players after the animation so respawn can
+                // recreate a live, interactable actor with the same identity.
+                if time == 10 {
+                    self.entity
+                        .world
+                        .load()
+                        .despawn_dead_java_player_for_bedrock(&self.entity);
+                }
+                // Players remain part of the world until their client requests a
+                // respawn. Removing one here breaks reconnecting while dead.
+                return;
+            }
+            // Vanilla `LivingEntity.tickDeath` sends the POOF (60) particle event
+            // once the death animation finished; the death event (3) was already
+            // broadcast in `on_death`. Sending it again here would restart the
+            // client-side death animation.
+            if time >= 20 && !self.entity.removed.swap(true, Ordering::Relaxed) {
+                self.entity.world.load().send_entity_status(
+                    &self.entity,
+                    EntityStatus::Poof,
+                    ActorEventID::GroundDust,
+                );
+                self.entity.remove();
+            }
+        }
+    }
+
+    /// Vanilla `LivingEntity.die`'s effects past the death sound: what a
+    /// [`Mob::replaces_die`] mob's `super.die` runs. The mob is marked dead first.
+    #[allow(clippy::too_many_lines)]
+    pub fn die_as_vanilla(
+        &self,
+        damage_type: DamageType,
+        source: Option<&dyn EntityBase>,
+        cause: Option<&dyn EntityBase>,
+    ) {
+        let world = self.entity.world.load();
+        let Some(dyn_self) = world.get_entity_by_id(self.entity.entity_id) else {
+            return;
+        };
+        self.dead.store(true, Relaxed);
+        let replaced = dyn_self
+            .get_mob()
+            .is_some_and(crate::entity::mob::Mob::replaces_die);
+        {
+            if let Some(mob) = dyn_self.get_mob()
+                && !replaced
+            {
                 mob.on_die(cause.or(source));
             }
             self.movement_input.store(Vector3::default());
@@ -2959,7 +3028,9 @@ impl LivingEntity {
 
             self.update_death_stats(&*dyn_self, kill_credit.as_deref());
 
-            self.make_voice_sound(&*dyn_self, self.death_sound(&*dyn_self));
+            if !replaced {
+                self.make_voice_sound(&*dyn_self, self.death_sound(&*dyn_self));
+            }
             let perished = killer
                 .and_then(EntityBase::get_mob)
                 .is_none_or(|mob| mob.killed_entity(&*dyn_self));
@@ -5051,37 +5122,13 @@ impl EntityBase for LivingEntity {
         self.refresh_dirty_attributes(caller);
 
         if self.health.load() <= 0.0 {
-            let time = self
-                .death_time
-                .fetch_update(Relaxed, Relaxed, |time| Some(time.saturating_add(1)))
-                .unwrap_or_else(|time| time)
-                .saturating_add(1);
-            if self.entity.entity_type == &EntityType::PLAYER {
-                // Bedrock keeps a dead remote player actor in its death pose.
-                // Remove Java players after the animation so respawn can
-                // recreate a live, interactable actor with the same identity.
-                if time == 10 {
-                    self.entity
-                        .world
-                        .load()
-                        .despawn_dead_java_player_for_bedrock(&self.entity);
-                }
-                // Players remain part of the world until their client requests a
-                // respawn. Removing one here breaks reconnecting while dead.
+            if let Some(mob) = caller.get_mob()
+                && mob.replaces_tick_death()
+            {
+                mob.mob_tick_death();
                 return;
             }
-            // Vanilla `LivingEntity.tickDeath` sends the POOF (60) particle event
-            // once the death animation finished; the death event (3) was already
-            // broadcast in `on_death`. Sending it again here would restart the
-            // client-side death animation.
-            if time >= 20 && !self.entity.removed.swap(true, Ordering::Relaxed) {
-                self.entity.world.load().send_entity_status(
-                    &self.entity,
-                    EntityStatus::Poof,
-                    ActorEventID::GroundDust,
-                );
-                self.entity.remove();
-            }
+            self.tick_death_as_vanilla();
         }
     }
 
