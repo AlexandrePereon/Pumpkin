@@ -21,8 +21,10 @@ use pumpkin_util::math::position::BlockPos;
 
 use super::BlockEntity;
 
-/// Builds a fresh block entity, as placing its block does.
-pub type NewFn = fn(BlockPos) -> Arc<dyn BlockEntity>;
+/// Builds a fresh block entity, as placing its block does: vanilla's
+/// `BlockEntity(type, pos, state)`, the state when the caller knows it (a block
+/// placed), `None` otherwise.
+pub type NewFn = fn(BlockPos, Option<&'static pumpkin_data::BlockState>) -> Arc<dyn BlockEntity>;
 /// Rebuilds a block entity from its saved NBT, as loading a chunk does.
 pub type FromNbtFn = fn(&NbtCompound, BlockPos) -> Arc<dyn BlockEntity>;
 
@@ -136,9 +138,13 @@ pub fn id_of(name: &str) -> Option<u32> {
 // Off the vanilla path: only ids past the generated types get here.
 #[cold]
 #[inline(never)]
-pub(crate) fn create(id: u16, position: BlockPos) -> Option<Arc<dyn BlockEntity>> {
+pub(crate) fn create(
+    id: u16,
+    position: BlockPos,
+    state: Option<&'static pumpkin_data::BlockState>,
+) -> Option<Arc<dyn BlockEntity>> {
     let factory = FACTORIES.get()?.get(name_of(id)?)?;
-    Some((factory.new)(position))
+    Some((factory.new)(position, state))
 }
 
 // Off the vanilla path: only names no vanilla type has get here.

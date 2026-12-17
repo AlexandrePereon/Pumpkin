@@ -543,9 +543,9 @@ pub fn create_block_entity_for_state(
         return None;
     }
     let block = Block::from_state_id(state_id);
-    // Past the generated types: an extension type, which `create_block_entity` resolves.
+    // Past the generated types: an extension type, built knowing its block's state.
     let Some(name) = BLOCK_ENTITY_TYPES.get(state.block_entity_type as usize) else {
-        return create_block_entity(state.block_entity_type, position);
+        return extension::create(state.block_entity_type, position, Some(state));
     };
     match *name {
         "structure_block" => {
@@ -574,7 +574,7 @@ pub fn create_block_entity(
         return None;
     }
     let Some(name) = BLOCK_ENTITY_TYPES.get(block_entity_type_id as usize) else {
-        return extension::create(block_entity_type_id, position);
+        return extension::create(block_entity_type_id, position, None);
     };
     match *name {
         "furnace" => Some(Arc::new(furnace::FurnaceBlockEntity::new(position))),
