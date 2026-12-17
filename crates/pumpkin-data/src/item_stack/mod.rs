@@ -957,7 +957,7 @@ impl ItemStack {
             return None;
         }
         let mut compound = NbtCompound::new();
-        compound.put_string("id", format!("minecraft:{}", self.item.registry_key));
+        compound.put_string("id", self.full_id());
         compound.put_int("count", i32::from(self.item_count));
 
         let mut tag = NbtCompound::new();
@@ -973,9 +973,9 @@ impl ItemStack {
             }
         }
 
-        // Extension components: the server has no codec for them, so their wire
-        // bytes are stored as-is. Not vanilla's save format, which encodes the
-        // value with the mod's own codec; only this server reads them back.
+        // Extension components: saved as vanilla does (the mod's codec) when their type
+        // has an NBT form; otherwise the server has no codec for them, so their wire bytes
+        // are stored as-is, which only this server reads back.
         for (id, bytes) in &self.opaque_patch {
             let Some(name) = crate::data_component_extension::name_of(*id) else {
                 continue;
@@ -983,7 +983,9 @@ impl ItemStack {
             match bytes {
                 Some(bytes) => tag.put(
                     name,
-                    NbtTag::ByteArray(bytes.iter().map(|b| b.cast_signed()).collect()),
+                    crate::data_component_extension::to_nbt(*id, bytes).unwrap_or_else(|| {
+                        NbtTag::ByteArray(bytes.iter().map(|b| b.cast_signed()).collect())
+                    }),
                 ),
                 None => tag.put(format!("!{name}").as_str(), NbtCompound::new()),
             }
@@ -1020,11 +1022,10 @@ impl ItemStack {
                 {
                     let bytes = if removed {
                         None
-                    } else {
-                        let NbtTag::ByteArray(bytes) = data else {
-                            return None;
-                        };
+                    } else if let NbtTag::ByteArray(bytes) = data {
                         Some(bytes.iter().map(|b| b.cast_unsigned()).collect())
+                    } else {
+                        Some(crate::data_component_extension::from_nbt(id, data)?)
                     };
                     item_stack.opaque_patch.push((id, bytes));
                     continue;
@@ -1046,11 +1047,22 @@ impl ItemStack {
         Some(item_stack)
     }
 
+    /// The item's namespaced id as a save writes it: `minecraft:stone`, or a mod item's own
+    /// namespace (its registry key carries it).
+    fn full_id(&self) -> String {
+        let key = self.item.registry_key;
+        if key.contains(':') {
+            key.to_string()
+        } else {
+            format!("minecraft:{key}")
+        }
+    }
+
     /// Encodes a non-empty stack as vanilla `ItemStackTemplate.MAP_CODEC`.
     #[must_use]
     pub fn write_item_stack_template(&self) -> NbtTag {
         let mut compound = NbtCompound::new();
-        compound.put_string("id", format!("minecraft:{}", self.item.registry_key));
+        compound.put_string("id", self.full_id());
         if self.item_count != 1 {
             compound.put_int("count", i32::from(self.item_count));
         }
