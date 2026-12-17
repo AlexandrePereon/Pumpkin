@@ -82,9 +82,15 @@ impl TextComponentBase {
                 compound.put_string("text", text.to_string());
             }
             TextContent::Translate {
-                translate, with, ..
+                translate,
+                with,
+                fallback,
+                ..
             } => {
                 compound.put_string("translate", translate.to_string());
+                if let Some(fallback) = fallback {
+                    compound.put_string("fallback", fallback.to_string());
+                }
                 if !with.is_empty() {
                     let list = with
                         .iter()
@@ -435,12 +441,21 @@ impl TextComponentBase {
                 );
             }
             TextContent::Translate {
-                translate, with, ..
+                translate,
+                with,
+                fallback,
+                ..
             } => {
                 map.insert(
                     "translate".to_string(),
                     serde_json::Value::String(translate.to_string()),
                 );
+                if let Some(fallback) = fallback {
+                    map.insert(
+                        "fallback".to_string(),
+                        serde_json::Value::String(fallback.to_string()),
+                    );
+                }
                 if !with.is_empty() {
                     let list: Vec<serde_json::Value> = with
                         .iter()
@@ -1049,7 +1064,7 @@ impl TextComponentBase {
             TextContent::Translate {
                 translate,
                 bedrock_translate,
-                with: _,
+                ..
             } => {
                 let key = bedrock_translate.as_deref().unwrap_or(translate.as_ref());
                 let _ = write!(text, "%{key}");
@@ -1137,6 +1152,7 @@ impl TextComponentBase {
                 translate,
                 bedrock_translate,
                 with,
+                ..
             } => {
                 let key = bedrock_translate.as_ref().unwrap_or(translate);
                 text.push_str(&get_translation_text(key.to_string(), locale, with.clone()));
@@ -1179,6 +1195,7 @@ impl TextComponentBase {
                 translate,
                 bedrock_translate,
                 with,
+                ..
             } => {
                 let key = bedrock_translate.as_ref().unwrap_or(&translate);
                 get_translation_text(format!("minecraft:{key}"), locale, with)
@@ -1261,6 +1278,7 @@ impl TextComponentBase {
                 translate,
                 bedrock_translate,
                 with,
+                fallback,
             } => {
                 let mut translated_with = vec![];
                 for w in with {
@@ -1271,6 +1289,7 @@ impl TextComponentBase {
                         translate,
                         bedrock_translate,
                         with: translated_with,
+                        fallback,
                     }),
                     style: self.style,
                     extra: self.extra,
@@ -1396,6 +1415,31 @@ impl TextComponent {
                 translate: key.into(),
                 bedrock_translate: None,
                 with: with.into().into_iter().map(|x| x.0).collect(),
+                fallback: None,
+            }),
+            style: Box::new(Style::default()),
+            extra: vec![],
+        })
+    }
+
+    /// A translated text with the text a client without the translation shows
+    /// (vanilla's `Component.translatableWithFallback`).
+    #[must_use]
+    pub fn translate_with_fallback<
+        K: Into<Cow<'static, str>>,
+        F: Into<Cow<'static, str>>,
+        W: Into<Vec<Self>>,
+    >(
+        key: K,
+        fallback: F,
+        with: W,
+    ) -> Self {
+        Self(TextComponentBase {
+            content: Box::new(TextContent::Translate {
+                translate: key.into(),
+                bedrock_translate: None,
+                with: with.into().into_iter().map(|x| x.0).collect(),
+                fallback: Some(fallback.into()),
             }),
             style: Box::new(Style::default()),
             extra: vec![],
@@ -1430,6 +1474,7 @@ impl TextComponent {
                 translate: java_key.into(),
                 bedrock_translate: Some(bedrock_key.into()),
                 with: with.into().into_iter().map(|x| x.0).collect(),
+                fallback: None,
             }),
             style: Box::new(Style::default()),
             extra: vec![],
@@ -2161,6 +2206,10 @@ pub enum TextContent {
             deserialize_with = "short_form::arguments"
         )]
         with: Vec<TextComponentBase>,
+        /// What the client shows when it has no translation for the key (vanilla's
+        /// `Component.translatableWithFallback`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        fallback: Option<Cow<'static, str>>,
     },
     /// Displays the name of one or more entities found by a selector.
     EntityNames {
@@ -2753,5 +2802,27 @@ mod custom_name_nbt_tests {
             .0
             .to_nbt_tag_for_version(&crate::version::JavaMinecraftVersion::V_26_3);
         assert!(matches!(tag, NbtTag::String(ref s) if &**s == "Bob"));
+    }
+}
+
+#[cfg(test)]
+mod fallback_tests {
+    use super::TextComponent;
+    use crate::version::JavaMinecraftVersion;
+
+    /// Vanilla's `translatableWithFallback`: the key, the fallback, the arguments.
+    #[test]
+    #[allow(deprecated)]
+    fn a_translation_carries_its_fallback() {
+        let component =
+            TextComponent::translate_with_fallback("a.key", "A %s", [TextComponent::text("b")]);
+        let json = component.to_json_value_for_version(&JavaMinecraftVersion::V_26_3);
+        assert_eq!(json["translate"], "a.key");
+        assert_eq!(json["fallback"], "A %s");
+        assert_eq!(json["with"][0], "b");
+        let nbt = component.to_nbt_compound_for_version(&JavaMinecraftVersion::V_26_3);
+        assert_eq!(nbt.get_string("fallback"), Some("A %s"));
+        let plain = TextComponent::translate("a.key", []);
+        assert!(plain.to_json_value_for_version(&JavaMinecraftVersion::V_26_3).get("fallback").is_none());
     }
 }
