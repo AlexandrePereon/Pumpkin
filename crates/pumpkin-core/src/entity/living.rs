@@ -617,6 +617,15 @@ impl LivingEntity {
         succeeded
     }
 
+    /// The player's hit remembered one tick less, forgotten after `LAST_HURT_BY_PLAYER_MEMORY_TIME`.
+    fn tick_last_hurt_by_player(&self) {
+        if self.last_hurt_by_player_memory_time.load(Relaxed) > 0 {
+            self.last_hurt_by_player_memory_time.fetch_sub(1, Relaxed);
+        } else {
+            self.last_hurt_by_player.store(None);
+        }
+    }
+
     pub fn get_last_hurt_by_player(&self) -> Option<Arc<crate::entity::player::Player>> {
         let uuid = self.last_hurt_by_player.load()?;
         self.entity.world.load().get_player_by_uuid(uuid)
@@ -5108,23 +5117,22 @@ impl EntityBase for LivingEntity {
             self.hurt_cooldown.fetch_sub(1, Relaxed);
         }
 
-        if self.last_hurt_by_player_memory_time.load(Relaxed) > 0 {
-            self.last_hurt_by_player_memory_time.fetch_sub(1, Relaxed);
-        } else {
-            self.last_hurt_by_player.store(None);
-        }
-
         self.refresh_dirty_attributes(caller);
 
+        // Vanilla's `baseTick` order: `tickDeath` first, then the player's hit is forgotten
+        // (a mod's `tickDeath` reading `lastHurtByPlayerMemoryTime` on its last tick still
+        // sees the kill).
         if self.health.load() <= 0.0 {
             if let Some(mob) = caller.get_mob()
                 && mob.replaces_tick_death()
             {
                 mob.mob_tick_death();
+                self.tick_last_hurt_by_player();
                 return;
             }
             self.tick_death_as_vanilla();
         }
+        self.tick_last_hurt_by_player();
     }
 
     fn get_entity(&self) -> &Entity {
