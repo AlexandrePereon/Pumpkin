@@ -80,6 +80,14 @@ impl PendingConnection {
             self.send_packet_now(&CConfigServerLinks::new(&links)).await;
         }
 
+        // Fork: Fabric's channel exchange first; it starts the tasks below when done.
+        self.start_channel_exchange().await;
+        debug!("login acknowledged");
+        None
+    }
+
+    /// The configuration tasks: the resource pack if one is set, else the known packs.
+    pub async fn start_configuration_tasks(&mut self, server: &Server) {
         let resource_config = &server.advanced_config.resource_pack.java;
         if resource_config.enabled {
             let uuid = Uuid::new_v3(&uuid::Uuid::NAMESPACE_DNS, resource_config.url.as_bytes());
@@ -99,8 +107,6 @@ impl PendingConnection {
         } else {
             self.start_known_packs(server).await;
         }
-        debug!("login acknowledged");
-        None
     }
 
     /// Starts the known packs exchange. Clients before 1.20.5 have no known packs, so

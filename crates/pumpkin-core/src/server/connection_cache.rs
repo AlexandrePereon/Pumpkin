@@ -109,6 +109,16 @@ impl CachedStatus {
 
     pub fn get_status_packet(&self, client_protocol: i32) -> CStatusResponse {
         let response = self.get_status_response(client_protocol);
+        // Fork: Fabric API's mod protocols, as its `ServerStatusMixin` writes them.
+        if let Some(entries) = crate::net::java::loader::mod_protocol::status_entries()
+            && let Ok(serde_json::Value::Object(mut map)) = serde_json::to_value(&response)
+        {
+            map.insert(
+                "fabric:mod_protocol/versions/v1".to_owned(),
+                serde_json::Value::from(entries),
+            );
+            return CStatusResponse::new(serde_json::Value::Object(map).to_string());
+        }
         let json = serde_json::to_string(&response).unwrap_or_default();
         CStatusResponse::new(json)
     }

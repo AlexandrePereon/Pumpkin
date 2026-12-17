@@ -7,3 +7,4 @@
 //! belong upstream; the loader-specific encoding does not.
 
 pub mod fabric;
+pub mod mod_protocol;

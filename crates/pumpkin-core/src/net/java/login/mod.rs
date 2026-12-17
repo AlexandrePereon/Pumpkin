@@ -30,6 +30,7 @@ use crate::{
     server::Server,
 };
 
+pub mod channel_exchange;
 pub mod cookie_response;
 pub mod encryption_response;
 pub mod known_packs;

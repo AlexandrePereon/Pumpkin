@@ -80,6 +80,10 @@ pub struct PendingConnection {
     /// Whether `CLoginSuccess` has been sent, mirroring vanilla's
     /// `State::PROTOCOL_SWITCHING`. Login acknowledgement is only valid after it.
     pub login_success_sent: bool,
+    /// Fabric's configuration start (fork: [`super::login::channel_exchange`]).
+    pub channel_exchange: super::login::channel_exchange::ChannelExchange,
+    /// The channels the client declared in configuration (`minecraft:register`).
+    pub client_channels: Vec<String>,
     /// For the connection packet events.
     server: Weak<Server>,
 }
@@ -132,6 +136,8 @@ impl PendingConnection {
             verify_token: None,
             vine_challenge: None,
             velocity_message_id: None,
+            channel_exchange: super::login::channel_exchange::ChannelExchange::default(),
+            client_channels: Vec::new(),
             server,
         }
     }
@@ -602,8 +608,13 @@ impl PendingConnection {
                 Ok(None)
             }
             id if id == SPluginMessage::to_id(version) => {
-                self.handle_plugin_message(SPluginMessage::read(&mut payload, &version)?)
-                    .await;
+                let message = SPluginMessage::read(&mut payload, &version)?;
+                if !self
+                    .handle_exchange_payload(server, message.channel, message.data)
+                    .await
+                {
+                    self.handle_plugin_message(message).await;
+                }
                 Ok(None)
             }
             id if id == SAcknowledgeFinishConfig::to_id(version) => {
@@ -643,7 +654,8 @@ impl PendingConnection {
                 Ok(None)
             }
             id if id == SConfigPong::to_id(version) => {
-                let _pong = SConfigPong::read(&mut payload, &version)?;
+                let pong = SConfigPong::read(&mut payload, &version)?;
+                self.handle_exchange_pong(server, pong.id).await;
                 Ok(None)
             }
             id if id == SAcceptCodeOfConduct::to_id(version) => {
