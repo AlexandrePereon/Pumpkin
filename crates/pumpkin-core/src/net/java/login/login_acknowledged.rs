@@ -126,7 +126,9 @@ impl PendingConnection {
         self.send_packet_now(&CFeatureFlags::new(&features)).await;
         let version_str = CURRENT_MC_VERSION.to_string();
         let loaded_packs = server.datapack_manager.get_loaded_packs();
-        let known_packs = server.get_known_packs(&version_str, &loaded_packs);
+        let mut known_packs = server.get_known_packs(&version_str, &loaded_packs);
+        let extra = crate::net::java::known_packs::extra();
+        crate::net::java::known_packs::append_extra(&mut known_packs, &extra);
         self.send_packet_now(&CKnownPacks::new(&known_packs)).await;
     }
 }

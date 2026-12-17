@@ -631,8 +631,25 @@ impl PendingConnection {
                 }
             }
             id if id == SKnownPacks::to_id(version) => {
-                self.handle_known_packs(server).await;
-                Ok(None)
+                let answer = SKnownPacks::read(&mut payload, &version)?;
+                let declared = crate::net::java::known_packs::extra();
+                let missing =
+                    crate::net::java::known_packs::missing_required(&declared, &answer.known_packs);
+                if missing.is_empty() {
+                    self.handle_known_packs(server).await;
+                    Ok(None)
+                } else {
+                    debug!(
+                        "Client lacks required known packs: {:?}",
+                        missing
+                            .iter()
+                            .map(|p| format!("{}:{} {}", p.namespace, p.id, p.version))
+                            .collect::<Vec<_>>()
+                    );
+                    self.kick(crate::net::java::known_packs::refusal_message(&missing))
+                        .await;
+                    Ok(Some(PacketHandlerResult::Stop))
+                }
             }
             id if id == SKeepAlive::to_id(version) => {
                 let _keep_alive = SKeepAlive::read(&mut payload, &version)?;
