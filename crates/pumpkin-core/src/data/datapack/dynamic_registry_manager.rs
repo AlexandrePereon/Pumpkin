@@ -198,6 +198,13 @@ impl DynamicRegistryManager {
         )
     }
 
+    /// Whether `registry_id` is one of the registries vanilla synchronises (the generated
+    /// base list), not one a datapack added (fork: a `NeoForge`-mode server sends only those).
+    #[must_use]
+    pub fn is_base_synced(&self, registry_id: &str) -> bool {
+        self.base_synced_order.iter().any(|id| id == registry_id)
+    }
+
     #[must_use]
     pub fn get_raw_id(&self, registry_id: &str, entry_id: &str) -> Option<u32> {
         let reg_guard = self
