@@ -392,7 +392,9 @@ impl<'a> Resolver<'a> {
             return other(name);
         }
         match self.key {
-            RegistryKey::Block => Block::from_name(name).map(|block| block.id.as_u16()),
+            RegistryKey::Block => Block::from_name(name)
+                .map(|block| block.id.as_u16())
+                .or_else(|| past_state_id(name)),
             RegistryKey::Item => Item::from_registry_key(name).map(|item| item.id),
             RegistryKey::EntityType => EntityType::from_name(name).map(|entity| entity.id),
             RegistryKey::Fluid => pumpkin_data::fluid::Fluid::from_registry_key(
@@ -687,4 +689,14 @@ mod tests {
         assert_eq!(ids(&tags, "verse:nested"), Some(&[stone][..]));
         assert!(ids(&tags, "verse:broken").is_none());
     }
+}
+
+/// A block of the dump past Pumpkin's 16-bit state ids (not installed): its raw id, so that
+/// the tags a client is sent name it as a real server's do.
+fn past_state_id(name: &str) -> Option<u16> {
+    let name = if name.contains(':') { name.to_owned() } else { format!("minecraft:{name}") };
+    crate::data::block_extension::past_state_ids()
+        .iter()
+        .find(|(n, _)| *n == name)
+        .map(|&(_, id)| id)
 }

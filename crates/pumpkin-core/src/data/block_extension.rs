@@ -186,7 +186,8 @@ struct DumpBlock {
     map_color: u8,
     item_id: u16,
     properties: Vec<i64>,
-    default_state_id: u16,
+    /// Read wider than a state id (see [`past_state_ids`]).
+    default_state_id: u32,
     states: Vec<DumpState>,
     #[serde(default)]
     loot_table: Option<String>,
@@ -194,7 +195,8 @@ struct DumpBlock {
 
 #[derive(Deserialize)]
 struct DumpState {
-    id: u16,
+    /// Read wider than a state id: a set's states may run past 65,535 (see [`past_state_ids`]).
+    id: u32,
     state_flags: u16,
     side_flags: u8,
     instrument: String,
@@ -243,9 +245,16 @@ fn from_dump(dir: &Path) -> Result<(Vec<ExtensionBlock>, Vec<&'static str>), Str
     install_shapes(&blocks.shapes)?;
 
     let mut entries = Vec::new();
+    let mut past = Vec::new();
     for block in &blocks.blocks {
         // The Extractor writes vanilla names bare and keeps every other namespace.
         if !block.name.contains(':') {
+            continue;
+        }
+        // States are numbered block after block: once one block's run past a 16-bit state
+        // id, every later block is past it too.
+        if !past.is_empty() || block.states.iter().any(|s| s.id > u32::from(u16::MAX)) {
+            past.push((leak(&block.name), block.id));
             continue;
         }
         match extension_from_dump(block, &properties) {
@@ -253,7 +262,30 @@ fn from_dump(dir: &Path) -> Result<(Vec<ExtensionBlock>, Vec<&'static str>), Str
             Err(error) => warn!("Block extension skipped {}: {error}", block.name),
         }
     }
+    if let (Some(first), Some(last)) = (past.first(), past.last()) {
+        warn!(
+            "{} block(s) of the dump, {} to {}, have state ids past 65,535, which Pumpkin's \
+             16-bit block states cannot hold: not installed (they stay in the registry sync \
+             and the tags, so the client's ids are a real server's)",
+            past.len(),
+            first.0,
+            last.0
+        );
+    }
+    let _ = PAST_STATE_IDS.set(past);
     Ok((entries, block_entity_types_from_dump(&blocks.block_entity_types)?))
+}
+
+static PAST_STATE_IDS: OnceLock<Vec<(&'static str, u16)>> = OnceLock::new();
+
+/// The dump's blocks whose states run past 65,535, with their raw ids, in raw-id order: the
+/// last blocks of the registry (states are numbered block after block). Pumpkin's block
+/// states are 16-bit, so these are not installed; Fabric's registry sync and the tags still
+/// name them, at the ids a real server gives them (Create Fly's set: its last 33 blocks and
+/// testmod's).
+#[must_use]
+pub fn past_state_ids() -> &'static [(&'static str, u16)] {
+    PAST_STATE_IDS.get().map_or(&[], Vec::as_slice)
 }
 
 /// The types after the vanilla ones. The vanilla prefix must match the
@@ -287,7 +319,9 @@ fn extension_from_dump(
     let mut states = Vec::with_capacity(block.states.len());
     for state in &block.states {
         states.push(BlockState {
-            id: BlockStateId::extended(state.id)
+            id: u16::try_from(state.id)
+                .ok()
+                .and_then(BlockStateId::extended)
                 .ok_or_else(|| format!("state id {} is inside the vanilla range", state.id))?,
             state_flags: state.state_flags,
             side_flags: state.side_flags,

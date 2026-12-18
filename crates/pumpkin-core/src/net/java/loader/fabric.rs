@@ -180,6 +180,8 @@ pub fn modelled_registries() -> Vec<(&'static str, Vec<(&'static str, u16)>)> {
         (0..block_total)
             .filter_map(BlockId::registered)
             .map(|id| (Block::from_id(id).name, id.as_u16()))
+            // The dump's blocks past Pumpkin's 16-bit state ids, after the installed ones.
+            .chain(crate::data::block_extension::past_state_ids().iter().copied())
             .collect()
     } else {
         Vec::new()
