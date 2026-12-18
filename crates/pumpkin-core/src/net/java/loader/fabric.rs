@@ -168,24 +168,13 @@ fn write_entries(out: &mut Vec<u8>, entries: &[(&str, u16)]) -> Result<(), Writi
     Ok(())
 }
 
-/// Builds the payload for every registry the runtime extensions added to, or
-/// `None` when none did.
+/// The registries Pumpkin numbers itself, the ids it writes in packets.
 ///
-/// Returning `None` is the safe default rather than an optimisation. The client
-/// remaps its registries to whatever map it receives, so sending a vanilla-only
-/// map could disturb the entries of a modded client that works against Pumpkin
-/// today. Fabric reaches the same place from the other side: it skips registries
-/// that carry no modded content, so a registry is sent only once it holds an
-/// extension entry.
-///
-/// Each registry is sent whole, vanilla included, because that is what Fabric
-/// sends. The vanilla half is a no-op for a client whose vanilla ids already
-/// match, and omitting it would leave those entries unmapped.
-///
-/// # Errors
-///
-/// Propagates [`WritingError`] from the encoder.
-pub fn extension_registry_sync_payload() -> Result<Option<Vec<u8>>, WritingError> {
+/// Each comes with its entries, vanilla included; a registry is empty while no runtime
+/// extension added to it. Fabric's registry sync and `NeoForge`'s frozen sync read their
+/// ids here.
+#[must_use]
+pub fn modelled_registries() -> Vec<(&'static str, Vec<(&'static str, u16)>)> {
     let block_total = block_extension::block_count();
     let blocks: Vec<(&'static str, u16)> = if block_total > BlockId::COUNT {
         (0..block_total)
@@ -258,6 +247,40 @@ pub fn extension_registry_sync_payload() -> Result<Option<Vec<u8>>, WritingError
             Vec::new()
         };
 
+    vec![
+        ("minecraft:item", items),
+        ("minecraft:block_entity_type", block_entities),
+        ("minecraft:custom_stat", custom_stats),
+        ("minecraft:attribute", attributes),
+        ("minecraft:data_component_type", components),
+        ("minecraft:point_of_interest_type", poi_types),
+        ("minecraft:entity_type", entity_types),
+        ("minecraft:menu", menus),
+        ("minecraft:sound_event", sound_events),
+        ("minecraft:particle_type", particle_types),
+        ("minecraft:block", blocks),
+    ]
+}
+
+/// Builds the payload for every registry the runtime extensions added to, or
+/// `None` when none did.
+///
+/// Returning `None` is the safe default rather than an optimisation. The client
+/// remaps its registries to whatever map it receives, so sending a vanilla-only
+/// map could disturb the entries of a modded client that works against Pumpkin
+/// today. Fabric reaches the same place from the other side: it skips registries
+/// that carry no modded content, so a registry is sent only once it holds an
+/// extension entry.
+///
+/// Each registry is sent whole, vanilla included, because that is what Fabric
+/// sends. The vanilla half is a no-op for a client whose vanilla ids already
+/// match, and omitting it would leave those entries unmapped.
+///
+/// # Errors
+///
+/// Propagates [`WritingError`] from the encoder.
+pub fn extension_registry_sync_payload() -> Result<Option<Vec<u8>>, WritingError> {
+    let tables = modelled_registries();
     // None of these registries is OPTIONAL on a Fabric server: a client that cannot
     // receive the map has no business holding modded content.
     //
@@ -270,19 +293,10 @@ pub fn extension_registry_sync_payload() -> Result<Option<Vec<u8>>, WritingError
     // client reads the payload into an insertion-ordered map, so matching the
     // order keeps it identical to what a Fabric client normally gets; the probe
     // flags a mismatch when another registry joins.
-    let modelled: [(&str, &[(&str, u16)]); 11] = [
-        ("minecraft:item", items.as_slice()),
-        ("minecraft:block_entity_type", block_entities.as_slice()),
-        ("minecraft:custom_stat", custom_stats.as_slice()),
-        ("minecraft:attribute", attributes.as_slice()),
-        ("minecraft:data_component_type", components.as_slice()),
-        ("minecraft:point_of_interest_type", poi_types.as_slice()),
-        ("minecraft:entity_type", entity_types.as_slice()),
-        ("minecraft:menu", menus.as_slice()),
-        ("minecraft:sound_event", sound_events.as_slice()),
-        ("minecraft:particle_type", particle_types.as_slice()),
-        ("minecraft:block", blocks.as_slice()),
-    ];
+    let modelled: Vec<(&str, &[(&str, u16)])> = tables
+        .iter()
+        .map(|(id, entries)| (*id, entries.as_slice()))
+        .collect();
     let registries = in_fabric_order(&modelled);
 
     if registries.is_empty() {
