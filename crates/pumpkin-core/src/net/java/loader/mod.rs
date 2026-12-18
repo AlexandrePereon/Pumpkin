@@ -8,3 +8,4 @@
 
 pub mod fabric;
 pub mod mod_protocol;
+pub mod neoforge;

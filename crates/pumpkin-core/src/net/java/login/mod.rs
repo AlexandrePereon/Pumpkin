@@ -36,4 +36,5 @@ pub mod encryption_response;
 pub mod known_packs;
 pub mod login_acknowledged;
 pub mod login_start;
+pub mod neoforge_exchange;
 pub mod plugin_response;

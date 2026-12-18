@@ -43,6 +43,12 @@ pub struct BlockExtensionConfig {
     pub extractor_dump: Option<PathBuf>,
     /// Hand-written blocks copying a vanilla block. Ignored when a dump is set.
     pub blocks: Vec<HandWrittenBlock>,
+    /// The mod loader whose handshake this server speaks (fork, milestone 103): `fabric`
+    /// (the default) or `neoforge`. One loader per server.
+    pub loader: Option<String>,
+    /// For `neoforge`: the set's `NeoForge` file (`scripts/lock.py neoforge-server <set>`),
+    /// relative to the server's working directory.
+    pub neoforge: Option<PathBuf>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -99,6 +105,17 @@ pub fn load_and_install() {
         super::attribute_extension::install_from_dump(dir);
         super::entity_extension::install_from_dump(dir);
         super::synced_registry_extension::install_from_dump(dir);
+    }
+    match (config.loader.as_deref(), &config.neoforge) {
+        (None | Some("fabric"), _) => {}
+        (Some("neoforge"), Some(file)) => crate::net::java::loader::neoforge::install(
+            file,
+            config.extractor_dump.as_deref(),
+        ),
+        (Some("neoforge"), None) => {
+            warn!("block_extension.json: loader neoforge needs a `neoforge` file; Fabric's handshake stays");
+        }
+        (Some(other), _) => warn!("block_extension.json: unknown loader {other}; Fabric's handshake stays"),
     }
 
     let (entries, block_entity_types) = match &config.extractor_dump {

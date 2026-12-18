@@ -84,6 +84,8 @@ pub struct PendingConnection {
     pub channel_exchange: super::login::channel_exchange::ChannelExchange,
     /// The channels the client declared in configuration (`minecraft:register`).
     pub client_channels: Vec<String>,
+    /// `NeoForge`'s configuration (fork: [`super::login::neoforge_exchange`]).
+    pub neoforge: super::login::neoforge_exchange::NeoForgeConnection,
     /// For the connection packet events.
     server: Weak<Server>,
 }
@@ -138,6 +140,7 @@ impl PendingConnection {
             velocity_message_id: None,
             channel_exchange: super::login::channel_exchange::ChannelExchange::default(),
             client_channels: Vec::new(),
+            neoforge: super::login::neoforge_exchange::NeoForgeConnection::default(),
             server,
         }
     }
@@ -609,12 +612,7 @@ impl PendingConnection {
             }
             id if id == SPluginMessage::to_id(version) => {
                 let message = SPluginMessage::read(&mut payload, &version)?;
-                if !self
-                    .handle_exchange_payload(server, message.channel, message.data)
-                    .await
-                {
-                    self.handle_plugin_message(message).await;
-                }
+                self.handle_config_plugin_message(server, message).await;
                 Ok(None)
             }
             id if id == SAcknowledgeFinishConfig::to_id(version) => {
@@ -623,6 +621,9 @@ impl PendingConnection {
                 };
                 let config = self.config.clone().unwrap_or_default();
                 self.connection_state.store(ConnectionState::Play);
+                if let Some(neo) = crate::net::java::loader::neoforge::active() {
+                    self.finish_neoforge_configuration(neo).await;
+                }
                 if let Some(reason) = can_not_join(&profile, &self.address, server).await {
                     self.kick(reason).await;
                     Ok(Some(PacketHandlerResult::Stop))
@@ -632,7 +633,10 @@ impl PendingConnection {
             }
             id if id == SKnownPacks::to_id(version) => {
                 let answer = SKnownPacks::read(&mut payload, &version)?;
-                let declared = crate::net::java::known_packs::extra();
+                let declared = crate::net::java::loader::neoforge::active()
+                    .map_or_else(crate::net::java::known_packs::extra, |neo| {
+                        neo.known_packs.clone()
+                    });
                 let missing =
                     crate::net::java::known_packs::missing_required(&declared, &answer.known_packs);
                 if missing.is_empty() {
@@ -672,7 +676,7 @@ impl PendingConnection {
             }
             id if id == SConfigPong::to_id(version) => {
                 let pong = SConfigPong::read(&mut payload, &version)?;
-                self.handle_exchange_pong(server, pong.id).await;
+                self.handle_config_pong(server, pong.id).await;
                 Ok(None)
             }
             id if id == SAcceptCodeOfConduct::to_id(version) => {
@@ -683,6 +687,32 @@ impl PendingConnection {
                 "Failed to handle packet id {} in Config State",
                 packet.id
             ))),
+        }
+    }
+
+    /// Fork: a configuration custom payload, first offered to the loader's handshake
+    /// (`NeoForge`'s on a `NeoForge`-mode server, else Fabric's).
+    async fn handle_config_plugin_message(&mut self, server: &Server, message: SPluginMessage<'_>) {
+        let handled = match crate::net::java::loader::neoforge::active() {
+            Some(neo) => {
+                self.handle_neoforge_payload(server, neo, message.channel, message.data)
+                    .await
+            }
+            None => {
+                self.handle_exchange_payload(server, message.channel, message.data)
+                    .await
+            }
+        };
+        if !handled {
+            self.handle_plugin_message(message).await;
+        }
+    }
+
+    /// Fork: a configuration pong, for the loader's handshake.
+    async fn handle_config_pong(&mut self, server: &Server, id: i32) {
+        match crate::net::java::loader::neoforge::active() {
+            Some(neo) => self.handle_neoforge_pong(server, neo, id).await,
+            None => self.handle_exchange_pong(server, id).await,
         }
     }
 

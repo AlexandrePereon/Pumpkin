@@ -17,8 +17,23 @@ impl PendingConnection {
             return Some(PacketHandlerResult::Stop);
         }
         self.connection_state.store(ConnectionState::Config);
-        self.send_packet_now(&server.get_branding()).await;
+        // Fork: NeoForge's handshake sends the brand and the links after its negotiation.
+        if let Some(neo) = crate::net::java::loader::neoforge::active() {
+            self.start_neoforge_exchange(neo).await;
+            debug!("login acknowledged (NeoForge handshake)");
+            return None;
+        }
+        self.send_brand_and_links(server).await;
 
+        // Fork: Fabric's channel exchange first; it starts the tasks below when done.
+        self.start_channel_exchange().await;
+        debug!("login acknowledged");
+        None
+    }
+
+    /// The brand, then the server links when they are enabled.
+    pub async fn send_brand_and_links(&mut self, server: &Server) {
+        self.send_packet_now(&server.get_branding()).await;
         if server.advanced_config.server_links.enabled {
             let mut links: Vec<Link> = Vec::new();
 
@@ -79,11 +94,6 @@ impl PendingConnection {
 
             self.send_packet_now(&CConfigServerLinks::new(&links)).await;
         }
-
-        // Fork: Fabric's channel exchange first; it starts the tasks below when done.
-        self.start_channel_exchange().await;
-        debug!("login acknowledged");
-        None
     }
 
     /// The configuration tasks: the resource pack if one is set, else the known packs.
@@ -124,6 +134,11 @@ impl PendingConnection {
     pub async fn send_known_packs(&mut self, server: &Server) {
         let features = server.get_enabled_features();
         self.send_packet_now(&CFeatureFlags::new(&features)).await;
+        // Fork: NeoForge's frozen registry sync runs first, the known packs after its echo.
+        if let Some(neo) = crate::net::java::loader::neoforge::active() {
+            self.send_neoforge_early_tasks(server, neo).await;
+            return;
+        }
         let version_str = CURRENT_MC_VERSION.to_string();
         let loaded_packs = server.datapack_manager.get_loaded_packs();
         let mut known_packs = server.get_known_packs(&version_str, &loaded_packs);

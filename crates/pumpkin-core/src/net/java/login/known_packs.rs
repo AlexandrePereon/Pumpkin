@@ -10,24 +10,33 @@ impl PendingConnection {
     /// Registries and tags are sent in the 26.3 format; for older clients the multiversion
     /// plugin rewrites them in `JavaConnectionPacketSentEvent`.
     pub async fn handle_known_packs(&mut self, server: &Server) {
+        let neoforge = crate::net::java::loader::neoforge::active();
         // Fabric's registry sync goes first. Tag packets reference registry
         // entries by integer id, so the client has to agree on those ids before
-        // anything that uses them arrives.
-        match fabric::extension_registry_sync_payload() {
-            Ok(Some(payload)) => {
-                self.send_packet_now(&CPluginMessage::new(
-                    fabric::REGISTRY_SYNC_CHANNEL,
-                    &payload,
-                ))
-                .await;
+        // anything that uses them arrives. (NeoForge's frozen sync already ran.)
+        if neoforge.is_none() {
+            match fabric::extension_registry_sync_payload() {
+                Ok(Some(payload)) => {
+                    self.send_packet_now(&CPluginMessage::new(
+                        fabric::REGISTRY_SYNC_CHANNEL,
+                        &payload,
+                    ))
+                    .await;
+                }
+                // No extension block or item installed, so there are no ids to dictate.
+                Ok(None) => {}
+                Err(error) => warn!("Could not build the Fabric registry sync payload: {error}"),
             }
-            // No extension block or item installed, so there are no ids to dictate.
-            Ok(None) => {}
-            Err(error) => warn!("Could not build the Fabric registry sync payload: {error}"),
         }
 
         let version = CURRENT_MC_VERSION;
-        let synced = server.datapack_manager.get_all_synced_registries();
+        let mut synced = server.datapack_manager.get_all_synced_registries();
+        if neoforge.is_some() {
+            // A NeoForge server sends vanilla's synchronised registries only (and the mods'
+            // synced datapack registries, none here); Pumpkin also syncs every registry a
+            // pack's folders name, which a NeoForge client would be sent as unknown data.
+            synced.retain(|reg| server.datapack_manager.is_base_synced_registry(&reg.registry_id));
+        }
         for reg in &synced {
             self.send_packet_now(&CRegistryData::new(&reg.registry_id, &reg.registry_entries))
                 .await;
@@ -41,6 +50,12 @@ impl PendingConnection {
             }
         }
         self.send_packet_now(&CUpdateTags::new(&tags)).await;
+        if let Some(neo) = neoforge {
+            // NeoForge's tasks follow vanilla's; the last one ends configuration.
+            self.next_neoforge_task(neo, super::neoforge_exchange::NeoForgeStep::CommonVersion)
+                .await;
+            return;
+        }
         self.send_packet_now(&CFinishConfig).await;
     }
 }

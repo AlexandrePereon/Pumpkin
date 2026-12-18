@@ -256,6 +256,21 @@ pub fn install_from_packs(world_path: &Path, enabled_packs: &[String], ids: Dyna
             }
         }
     }
+    if crate::net::java::loader::neoforge::active().is_some() {
+        // Fork, NeoForge mode (milestone 103): Pumpkin's compiled `c:` tags are Fabric's
+        // convention tags; a NeoForge server's come from NeoForge's own pack alone.
+        let convention: Vec<(RegistryKey, String)> = raw
+            .tags
+            .iter()
+            .flat_map(|(key, files)| {
+                files
+                    .keys()
+                    .filter(|name| name.starts_with("c:"))
+                    .map(move |name| (*key, name.clone()))
+            })
+            .collect();
+        raw.replaced.extend(convention);
+    }
     install(&raw, ids);
 }
 
