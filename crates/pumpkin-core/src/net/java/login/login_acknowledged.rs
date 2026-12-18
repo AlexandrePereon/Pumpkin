@@ -3,10 +3,7 @@ use super::*;
 use pumpkin_util::version::JavaMinecraftVersion;
 
 impl PendingConnection {
-    pub async fn handle_login_acknowledged(
-        &mut self,
-        server: &Server,
-    ) -> Option<PacketHandlerResult> {
+    pub async fn handle_login_acknowledged(&mut self) -> Option<PacketHandlerResult> {
         debug!("Handling login acknowledgement");
         // Only valid once `CLoginSuccess` went out. Without this the claimed
         // profile from `SLoginStart` reaches the config phase, and from there the

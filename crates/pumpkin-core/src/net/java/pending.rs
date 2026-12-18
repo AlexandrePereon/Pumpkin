@@ -583,7 +583,7 @@ impl PendingConnection {
             id if id
                 == pumpkin_protocol::java::server::login::SLoginAcknowledged::to_id(version) =>
             {
-                Ok(self.handle_login_acknowledged(server).await)
+                Ok(self.handle_login_acknowledged().await)
             }
             _ => Err(ReadingError::Message(format!(
                 "Failed to handle packet id {} in Login State",
