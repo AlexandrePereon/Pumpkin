@@ -23,9 +23,9 @@ impl PendingConnection {
             debug!("login acknowledged (NeoForge handshake)");
             return None;
         }
-        self.send_brand_and_links(server).await;
-
-        // Fork: Fabric's channel exchange first; it starts the tasks below when done.
+        // Fork: Fabric's channel exchange first; it sends the brand and starts the tasks
+        // below when done (a Fabric server's brand comes after its exchange: a NeoForge client
+        // takes an early brand for a server that is not NeoForge's and leaves before it).
         self.start_channel_exchange().await;
         debug!("login acknowledged");
         None

@@ -72,6 +72,7 @@ impl PendingConnection {
             // client already disconnected itself if it found a mismatch.
             debug!("Mod protocol answer ({} bytes)", data.len());
             self.channel_exchange = ChannelExchange::Done;
+            self.send_brand_and_links(server).await;
             self.start_configuration_tasks(server).await;
             return true;
         }
@@ -110,6 +111,7 @@ impl PendingConnection {
             return;
         }
         self.channel_exchange = ChannelExchange::Done;
+        self.send_brand_and_links(server).await;
         self.start_configuration_tasks(server).await;
     }
 }
