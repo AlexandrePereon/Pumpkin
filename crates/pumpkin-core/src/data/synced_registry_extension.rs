@@ -111,3 +111,51 @@ pub fn install_from_dump(dir: &Path) {
 pub fn registries() -> Option<&'static [Registry]> {
     REGISTRIES.get().map(Vec::as_slice)
 }
+
+/// Every built-in registry of the dump (`registries.json`: registry → entries in raw-id
+/// order), the synced ones and the others: a mod's own registries (Create's
+/// `create:contraption_type`) and vanilla's that Fabric does not sync
+/// (`minecraft:recipe_serializer`). Vanilla's `UpdateTags` sends the tags of every one of
+/// them, so a pack's tags of these registries need their raw ids.
+static BUILT_IN: OnceLock<Vec<(String, Vec<String>)>> = OnceLock::new();
+
+/// Reads `registries.json` from an Extractor dump, if it has one (dumps since milestone 102).
+pub fn install_built_in_from_dump(dir: &Path) {
+    let path = dir.join("registries.json");
+    let Ok(text) = fs::read_to_string(&path) else {
+        return;
+    };
+    match serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(&text) {
+        Ok(map) => {
+            let registries = map
+                .into_iter()
+                .map(|(id, entries)| {
+                    let entries = entries
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(|e| e.as_str().map(str::to_owned))
+                        .collect();
+                    (id, entries)
+                })
+                .collect();
+            let _ = BUILT_IN.set(registries);
+        }
+        Err(error) => warn!("Could not load {}: {error}", path.display()),
+    }
+}
+
+/// The dump's built-in registry ids, in the file's order.
+pub fn built_in_registries() -> impl Iterator<Item = &'static str> {
+    BUILT_IN.get().into_iter().flatten().map(|(id, _)| id.as_str())
+}
+
+/// An entry's raw id in one of the dump's built-in registries.
+#[must_use]
+pub fn built_in_id(registry: &str, entry: &str) -> Option<u16> {
+    let (_, entries) = BUILT_IN.get()?.iter().find(|(id, _)| id == registry)?;
+    entries
+        .iter()
+        .position(|name| name == entry)
+        .and_then(|index| u16::try_from(index).ok())
+}

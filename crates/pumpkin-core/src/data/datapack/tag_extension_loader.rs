@@ -25,7 +25,7 @@ use serde::Deserialize;
 use tracing::{info, warn};
 
 /// The registries whose tags are read, by their folder names under `tags/`.
-const REGISTRIES: [(&str, RegistryKey); 9] = [
+const REGISTRIES: [(&str, RegistryKey); 11] = [
     ("block", RegistryKey::Block),
     ("blocks", RegistryKey::Block),
     ("item", RegistryKey::Item),
@@ -33,6 +33,9 @@ const REGISTRIES: [(&str, RegistryKey); 9] = [
     ("worldgen/biome", RegistryKey::WorldgenBiome),
     ("entity_type", RegistryKey::EntityType),
     ("entity_types", RegistryKey::EntityType),
+    // A mod's fluids take the dump's ids (`registries.json`), vanilla's their own.
+    ("fluid", RegistryKey::Fluid),
+    ("fluids", RegistryKey::Fluid),
     // Datapack registries: a pack's own entries take the ids Pumpkin sends them with.
     ("damage_type", RegistryKey::DamageType),
     ("enchantment", RegistryKey::Enchantment),
@@ -114,15 +117,20 @@ fn load_tags_from_dir(namespace: &str, tags_dir: &Path, raw: &mut RawTags) -> us
 /// The folders of registries outside [`RegistryKey`] that the registry sync lists:
 /// their tags are read into [`RawTags::other`].
 fn load_other_registries(namespace: &str, tags_dir: &Path, raw: &mut RawTags) -> usize {
-    let Some(synced) = crate::data::synced_registry_extension::registries() else {
-        return 0;
-    };
+    // The synced registries, then the dump's other built-in ones (milestone 105: a mod's own
+    // registries, vanilla's unsynced ones), each once.
+    let synced = crate::data::synced_registry_extension::registries().unwrap_or_default();
+    let mut ids: Vec<&str> = synced.iter().map(|r| r.id).collect();
+    for id in crate::data::synced_registry_extension::built_in_registries() {
+        if !ids.contains(&id) {
+            ids.push(id);
+        }
+    }
     let mut count = 0;
-    for registry in synced {
-        let folder = registry
-            .id
-            .strip_prefix("minecraft:")
-            .unwrap_or(registry.id);
+    for registry_id in ids {
+        // `tags/<path>`, a mod's registries too: 26.3's `Registries.tagsDirPath` drops the
+        // registry's namespace (`create:contraption_type` → `tags/contraption_type`).
+        let folder = registry_id.split_once(':').map_or(registry_id, |(_, path)| path);
         let known = REGISTRIES.iter().any(|(f, _)| *f == folder)
             || RegistryKey::ALL
                 .iter()
@@ -134,7 +142,7 @@ fn load_other_registries(namespace: &str, tags_dir: &Path, raw: &mut RawTags) ->
         let mut files = RawTags::default();
         // Read as any registry's (the key only files them), then moved apart.
         count += load_recursive(namespace, &dir, &dir, RegistryKey::Block, &mut files);
-        let tags = raw.other.entry(registry.id.to_owned()).or_default();
+        let tags = raw.other.entry(registry_id.to_owned()).or_default();
         for (name, entries) in files.tags.remove(&RegistryKey::Block).unwrap_or_default() {
             let tag = tags.entry(name.clone()).or_default();
             if files.replaced.contains(&(RegistryKey::Block, name)) {
@@ -387,6 +395,11 @@ impl<'a> Resolver<'a> {
             RegistryKey::Block => Block::from_name(name).map(|block| block.id.as_u16()),
             RegistryKey::Item => Item::from_registry_key(name).map(|item| item.id),
             RegistryKey::EntityType => EntityType::from_name(name).map(|entity| entity.id),
+            RegistryKey::Fluid => pumpkin_data::fluid::Fluid::from_registry_key(
+                name.strip_prefix("minecraft:").unwrap_or(name),
+            )
+            .map(|fluid| fluid.id)
+            .or_else(|| crate::data::synced_registry_extension::built_in_id("minecraft:fluid", name)),
             // Vanilla's, or a pack's own once installed (before the tags are read).
             RegistryKey::WorldgenBiome => {
                 Biome::from_name(name.strip_prefix("minecraft:").unwrap_or(name))

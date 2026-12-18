@@ -496,6 +496,7 @@ impl Server {
                         .iter()
                         .find_map(|(name, id)| (*name == entry).then_some(*id))
                 })
+                .or_else(|| crate::data::synced_registry_extension::built_in_id(registry, entry))
         };
         crate::data::datapack::tag_extension_loader::install_from_packs(
             &world_path,
