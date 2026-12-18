@@ -203,16 +203,16 @@ pub fn dispatch_play(player: &Arc<Player>, server: &Arc<Server>, id: i32, body: 
     true
 }
 
-/// Queues the clientbound play mod packet `name` for `player`. `false` when the dump does
-/// not list it or the player is no Java client.
-pub async fn send_play(player: &Player, name: &str, body: &[u8]) -> bool {
+/// Queues the clientbound play mod packet `name` for `player`, in order with the packets
+/// around it. `false` when the dump does not list it or the player is no Java client.
+pub fn send_play(player: &Player, name: &str, body: &[u8]) -> bool {
     let Some(id) = clientbound_id(State::Play, name) else {
         return false;
     };
     let ClientPlatform::Java(client) = player.client.as_ref() else {
         return false;
     };
-    client.enqueue_packet_data(frame(id, body)).await;
+    client.try_enqueue_packet_data(frame(id, body));
     true
 }
 
