@@ -341,6 +341,7 @@ impl PendingConnection {
                 }
                 NeoForgeStep::Done => {
                     self.neoforge.step = NeoForgeStep::Done;
+                    self.send_configuration_mod_packets().await;
                     self.send_packet_now(&CFinishConfig).await;
                     return;
                 }

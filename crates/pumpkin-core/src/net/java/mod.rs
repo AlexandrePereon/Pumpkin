@@ -58,6 +58,7 @@ pub type JavaReadHalf = Box<dyn AsyncRead + Send + Sync + Unpin>;
 pub type JavaWriteHalf = Box<dyn AsyncWrite + Send + Sync + Unpin>;
 
 pub mod chunk_data;
+pub mod extension_packets;
 pub mod handshake;
 pub mod known_packs;
 pub mod loader;
@@ -1405,6 +1406,9 @@ impl JavaClient {
             }
             id if id == SConfigurationAcknowledged::to_id(version) => {
                 self.handle_configuration_acknowledged(player);
+            }
+            // A mod's own protocol packet (Create's), handed to its registered receiver.
+            id if crate::net::java::extension_packets::dispatch_play(player, server, id, payload) => {
             }
             _ => {
                 warn!("Failed to handle player packet id {}", packet_id);

@@ -259,6 +259,22 @@ impl PendingConnection {
         }
     }
 
+    /// Milestone 105: the configuration packets of a mod's own protocol that code registered
+    /// (`extension_packets`), sent as the server's last configuration packets, before
+    /// `FinishConfiguration` (where a Fabric server with Create sends its config task's).
+    pub async fn send_configuration_mod_packets(&mut self) {
+        for packet in crate::net::java::extension_packets::configuration_packets() {
+            let (payload, extras) = self.translate_outgoing(packet).await;
+            for packet in payload.into_iter().chain(extras) {
+                if let Err(err) = self.network_writer.write_packet(packet).await {
+                    warn!("Failed to send a mod configuration packet to {}: {}", self.id, err);
+                    self.close();
+                    return;
+                }
+            }
+        }
+    }
+
     fn frame_raw_packet(packet_id: i32, payload: &[u8]) -> Option<Bytes> {
         let mut framed = Vec::with_capacity(5 + payload.len());
         framed.write_var_int(&VarInt(packet_id)).ok()?;

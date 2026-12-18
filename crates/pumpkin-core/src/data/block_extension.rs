@@ -105,6 +105,7 @@ pub fn load_and_install() {
         super::attribute_extension::install_from_dump(dir);
         super::entity_extension::install_from_dump(dir);
         super::synced_registry_extension::install_from_dump(dir);
+        crate::net::java::extension_packets::install_from_dump(dir);
     }
     match (config.loader.as_deref(), &config.neoforge) {
         (None | Some("fabric"), _) => {}

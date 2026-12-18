@@ -56,6 +56,7 @@ impl PendingConnection {
                 .await;
             return;
         }
+        self.send_configuration_mod_packets().await;
         self.send_packet_now(&CFinishConfig).await;
     }
 }
