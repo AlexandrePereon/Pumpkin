@@ -1,6 +1,6 @@
 use std::collections::{HashMap, HashSet};
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use pumpkin_data::registry::RegistryEntryData;
 use pumpkin_nbt::Nbt;
@@ -275,6 +275,7 @@ fn load_registry_dir_recursive(
     namespace: &str,
     base_dir: &Path,
     current_dir: &Path,
+    skip: &[PathBuf],
     insert: &mut impl FnMut(String, Value),
 ) {
     let Ok(entries) = fs::read_dir(current_dir) else {
@@ -283,7 +284,9 @@ fn load_registry_dir_recursive(
     for entry in entries.flatten() {
         let path = entry.path();
         if path.is_dir() {
-            load_registry_dir_recursive(namespace, base_dir, &path, insert);
+            if !skip.contains(&path) {
+                load_registry_dir_recursive(namespace, base_dir, &path, skip, insert);
+            }
         } else if path
             .extension()
             .is_some_and(|ext| ext.eq_ignore_ascii_case("json"))
@@ -309,10 +312,21 @@ fn load_registry_dir<S: std::hash::BuildHasher>(
     namespace: &str,
     dir: &Path,
     registry: &mut HashMap<String, RegistryEntryData, S>,
+    dimension_definitions: Option<&mut HashMap<String, Value>>,
+) -> usize {
+    load_registry_dir_skipping(namespace, dir, &[], registry, dimension_definitions)
+}
+
+/// [`load_registry_dir`] leaving out the folders under `dir` that are other registries'.
+fn load_registry_dir_skipping<S: std::hash::BuildHasher>(
+    namespace: &str,
+    dir: &Path,
+    skip: &[PathBuf],
+    registry: &mut HashMap<String, RegistryEntryData, S>,
     mut dimension_definitions: Option<&mut HashMap<String, Value>>,
 ) -> usize {
     let before = registry.len();
-    load_registry_dir_recursive(namespace, dir, dir, &mut |entry_id, json| {
+    load_registry_dir_recursive(namespace, dir, dir, skip, &mut |entry_id, json| {
         let data = json_to_registry_nbt_bytes(&json);
         if let Some(definitions) = dimension_definitions.as_deref_mut() {
             definitions.insert(entry_id.clone(), json);
@@ -385,6 +399,15 @@ pub(crate) fn load_dynamic_registries_from_ns<
         }
     }
 
+    // With the dump's list of datapack registries, a pack's other registries are those it
+    // names: 26.3 writes a registry's folder as its path alone (`Registries.elementsDirPath`),
+    // so a folder name cannot tell `create:potato_projectile/type` from a namespace's other
+    // folders (`data/fabric/c/…`, `data/trinkets/entities/…` are no registries).
+    if let Some(list) = crate::data::synced_registry_extension::dynamic_registries() {
+        return total_loaded
+            + load_listed_registries(namespace, ns_path, &list.synchronized, registries);
+    }
+
     // Auto-discover any additional registry folders in the namespace (including custom/modded ones)
     if let Ok(entries) = fs::read_dir(ns_path) {
         for entry in entries.flatten() {
@@ -419,6 +442,35 @@ pub(crate) fn load_dynamic_registries_from_ns<
     }
 
     total_loaded
+}
+
+/// Loads a namespace's files of the listed registries that [`DYNAMIC_REGISTRIES`] does not
+/// cover, each from `<namespace>/<registry path>/`; a listed registry's folder inside another's
+/// is left to it (the longest path wins).
+fn load_listed_registries<S1: std::hash::BuildHasher + Default, S2: std::hash::BuildHasher>(
+    namespace: &str,
+    ns_path: &Path,
+    listed: &[String],
+    registries: &mut HashMap<String, HashMap<String, RegistryEntryData, S1>, S2>,
+) -> usize {
+    let known = |id: &str| DYNAMIC_REGISTRIES.iter().any(|(known, _)| *known == id);
+    let folder = |id: &str| ns_path.join(id.split_once(':').map_or(id, |(_, path)| path));
+    let all: Vec<PathBuf> = listed.iter().map(|id| folder(id)).collect();
+    let mut loaded = 0;
+    for id in listed.iter().filter(|id| !known(id)) {
+        let dir = folder(id);
+        if !dir.is_dir() {
+            continue;
+        }
+        let skip: Vec<PathBuf> = all
+            .iter()
+            .filter(|other| **other != dir && other.starts_with(&dir))
+            .cloned()
+            .collect();
+        let registry = registries.entry(id.clone()).or_default();
+        loaded += load_registry_dir_skipping(namespace, &dir, &skip, registry, None);
+    }
+    loaded
 }
 
 /// Merges vanilla registry entries with custom datapack entries for a registry.
@@ -490,6 +542,40 @@ pub fn merge_dynamic_registry_entries<S: std::hash::BuildHasher>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A mod's registry is read from its path's folder (`create:potato_projectile/type` from
+    /// `potato_projectile/type/`); folders the list does not name are no registries, and a
+    /// listed registry's folder inside another's is its own.
+    #[test]
+    fn listed_registries_by_path() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let ns = temp.path().join("create");
+        let write = |rel: &str| {
+            let path = ns.join(rel);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, "{}").unwrap();
+        };
+        write("potato_projectile/type/apple.json");
+        write("potato_projectile/type/inner/carrot.json");
+        write("potato_projectile/mode/fast.json");
+        write("c/not_a_registry.json");
+        let listed = vec![
+            "create:potato_projectile/type".to_string(),
+            "create:potato_projectile/type/inner".to_string(),
+            "minecraft:wolf_variant".to_string(),
+        ];
+        let mut registries: HashMap<String, HashMap<String, RegistryEntryData>> = HashMap::new();
+        let loaded = load_listed_registries("create", &ns, &listed, &mut registries);
+        assert_eq!(loaded, 2);
+        let mut ids: Vec<&String> = registries.keys().collect();
+        ids.sort();
+        assert_eq!(
+            ids,
+            ["create:potato_projectile/type", "create:potato_projectile/type/inner"]
+        );
+        assert!(registries["create:potato_projectile/type"].contains_key("create:apple"));
+        assert!(registries["create:potato_projectile/type/inner"].contains_key("create:carrot"));
+    }
 
     #[test]
     fn json_to_nbt_roundtrip() {

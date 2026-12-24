@@ -159,3 +159,56 @@ pub fn built_in_id(registry: &str, entry: &str) -> Option<u16> {
         .position(|name| name == entry)
         .and_then(|index| u16::try_from(index).ok())
 }
+
+/// The datapack registries the server loads (`dynamic_registries.json`, dumps since 106).
+///
+/// Vanilla's `RegistryDataLoader.SYNCHRONIZED_REGISTRIES`, `WORLD_REGISTRIES` and
+/// `DIMENSION_REGISTRIES` with the mods' additions (Create's `create:potato_projectile/type`).
+pub struct DynamicRegistryList {
+    /// Sent to the client as `RegistryData` in configuration.
+    pub synchronized: Vec<String>,
+    /// Kept on the server (worldgen, dimensions).
+    pub server_only: Vec<String>,
+}
+
+static DYNAMIC: OnceLock<DynamicRegistryList> = OnceLock::new();
+
+/// Reads `dynamic_registries.json` from an Extractor dump, if it has one. Without it, the
+/// datapack loader keeps guessing a pack's registries from its folder names.
+pub fn install_dynamic_from_dump(dir: &Path) {
+    #[derive(Deserialize)]
+    struct File {
+        synchronized: Vec<String>,
+        #[serde(default)]
+        world: Vec<String>,
+        #[serde(default)]
+        dimension: Vec<String>,
+    }
+    let path = dir.join("dynamic_registries.json");
+    let Ok(text) = fs::read_to_string(&path) else {
+        return;
+    };
+    match serde_json::from_str::<File>(&text) {
+        Ok(file) => {
+            let mut server_only = file.world;
+            server_only.extend(file.dimension);
+            let count = file.synchronized.len();
+            if DYNAMIC
+                .set(DynamicRegistryList {
+                    synchronized: file.synchronized,
+                    server_only,
+                })
+                .is_ok()
+            {
+                info!("Installed the dump's dynamic registry list ({count} synchronized)");
+            }
+        }
+        Err(error) => warn!("Could not load {}: {error}", path.display()),
+    }
+}
+
+/// The dump's datapack registries, if it listed them.
+#[must_use]
+pub fn dynamic_registries() -> Option<&'static DynamicRegistryList> {
+    DYNAMIC.get()
+}

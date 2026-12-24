@@ -106,6 +106,7 @@ pub fn load_and_install() {
         super::entity_extension::install_from_dump(dir);
         super::synced_registry_extension::install_from_dump(dir);
         super::synced_registry_extension::install_built_in_from_dump(dir);
+        super::synced_registry_extension::install_dynamic_from_dump(dir);
         crate::net::java::extension_packets::install_from_dump(dir);
     }
     match (config.loader.as_deref(), &config.neoforge) {
