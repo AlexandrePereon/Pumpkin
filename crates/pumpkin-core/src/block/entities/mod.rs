@@ -165,6 +165,11 @@ pub trait BlockEntity: Any + Send + Sync {
 
     fn set_world(&self, _world: std::sync::Weak<World>) {}
 
+    /// Vanilla's `BlockEntity.setRemoved()`: the block entity was taken out of its world
+    /// (its block replaced or removed), after `on_block_replaced` when that runs. A mod's
+    /// block entity unhooks itself here (Create's kinetic networks).
+    fn set_removed(&self) {}
+
     /// Runs post-load side effects matching vanilla `BlockEntity.loadAdditional` when NBT is
     /// applied to a live block entity in a world.
     fn on_nbt_loaded(&self, _world: &Arc<World>, _previous: Option<&dyn BlockEntity>) {}

@@ -8139,14 +8139,18 @@ impl World {
 
     pub fn remove_block_entity(&self, block_pos: &BlockPos) {
         let chunk_pos = block_pos.chunk_position();
+        // The live block entity taken out, told once no lock is held (`set_removed`).
+        let taken: std::sync::Mutex<Option<Arc<dyn BlockEntity>>> = std::sync::Mutex::new(None);
         let remove_live = || {
-            let removed = self
+            let entity = self
                 .block_entities
                 .get_mut(&chunk_pos)
-                .is_some_and(|mut live| live.remove(block_pos).is_some());
+                .and_then(|mut live| live.remove(block_pos));
+            let removed = entity.is_some();
             if removed {
                 self.block_entities
                     .remove_if(&chunk_pos, |_, entities| entities.is_empty());
+                *taken.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = entity;
             }
             removed
         };
@@ -8169,6 +8173,12 @@ impl World {
             && remove_live()
         {
             self.custom_block_entity_data.remove(block_pos);
+        }
+        let taken = taken
+            .into_inner()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(entity) = taken {
+            entity.set_removed();
         }
     }
 
