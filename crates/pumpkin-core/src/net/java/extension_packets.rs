@@ -196,9 +196,10 @@ pub fn dispatch_play(player: &Arc<Player>, server: &Arc<Server>, id: i32, body: 
         .read()
         .ok()
         .and_then(|receivers| receivers.get(name).cloned());
-    match receiver {
-        Some(receiver) => receiver(player, server, body),
-        None => tracing::debug!("Mod packet {name} received; no receiver"),
+    if let Some(receiver) = receiver {
+        receiver(player, server, body);
+    } else {
+        tracing::debug!("Mod packet {name} received; no receiver");
     }
     true
 }
@@ -235,7 +236,7 @@ mod tests {
         assert_eq!(table.clientbound.get(&(State::Play, "create:open_screen")), Some(&3));
         assert_eq!(table.serverbound.get(&(State::Play, 1)), Some(&"create:value_settings"));
         // Vanilla packets are not the table's.
-        assert!(table.clientbound.get(&(State::Play, "add_entity")).is_none());
+        assert!(!table.clientbound.contains_key(&(State::Play, "add_entity")));
         assert_eq!(table.clientbound.get(&(State::Configuration, "create:server_config")), Some(&2));
         // A mod packet at 1 would take a vanilla packet's id (two vanilla packets).
         let bad = json!({ "clientbound": { "config": { "a": 0, "b": 1, "create:x": 1 } } });

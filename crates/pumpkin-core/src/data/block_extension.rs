@@ -278,8 +278,9 @@ fn from_dump(dir: &Path) -> Result<(Vec<ExtensionBlock>, Vec<&'static str>), Str
 
 static PAST_STATE_IDS: OnceLock<Vec<(&'static str, u16)>> = OnceLock::new();
 
-/// The dump's blocks whose states run past 65,535, with their raw ids, in raw-id order: the
-/// last blocks of the registry (states are numbered block after block). Pumpkin's block
+/// The dump's blocks whose states run past 65,535, with their raw ids, in raw-id order.
+///
+/// They are the last blocks of the registry (states are numbered block after block). Pumpkin's block
 /// states are 16-bit, so these are not installed; Fabric's registry sync and the tags still
 /// name them, at the ids a real server gives them (Create Fly's set: its last 33 blocks and
 /// testmod's).

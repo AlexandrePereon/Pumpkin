@@ -549,6 +549,16 @@ impl<'a> Resolver<'a> {
     }
 }
 
+/// A block of the dump past Pumpkin's 16-bit state ids (not installed): its raw id, so that
+/// the tags a client is sent name it as a real server's do.
+fn past_state_id(name: &str) -> Option<u16> {
+    let name = if name.contains(':') { name.to_owned() } else { format!("minecraft:{name}") };
+    crate::data::block_extension::past_state_ids()
+        .iter()
+        .find(|(n, _)| *n == name)
+        .map(|&(_, id)| id)
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::{BTreeMap, HashSet};
@@ -691,12 +701,3 @@ mod tests {
     }
 }
 
-/// A block of the dump past Pumpkin's 16-bit state ids (not installed): its raw id, so that
-/// the tags a client is sent name it as a real server's do.
-fn past_state_id(name: &str) -> Option<u16> {
-    let name = if name.contains(':') { name.to_owned() } else { format!("minecraft:{name}") };
-    crate::data::block_extension::past_state_ids()
-        .iter()
-        .find(|(n, _)| *n == name)
-        .map(|&(_, id)| id)
-}
