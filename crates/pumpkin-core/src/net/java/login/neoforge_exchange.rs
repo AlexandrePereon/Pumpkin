@@ -29,6 +29,7 @@ use pumpkin_protocol::java::client::play::CCustomPayload;
 use tracing::warn;
 
 use crate::net::java::loader::neoforge::{self, Protocol};
+use crate::net::java::loader::neoforge_play;
 
 /// The ping NeoForge's server sends after its query.
 const QUERY_PING: i32 = 0;
@@ -66,9 +67,30 @@ pub struct NeoForgeConnection {
     pub negotiated: Vec<(Protocol, neoforge::Negotiated)>,
     /// The client's `c:register` channels (play).
     pub common_channels: Vec<String>,
+    /// The data maps the client knows, per registry (its data map reply).
+    pub known_data_maps: Vec<(String, Vec<String>)>,
 }
 
 impl NeoForgeConnection {
+    /// What the play phase keeps (`hasChannel`, the connection type, the known data maps).
+    #[must_use]
+    pub fn play(&self) -> neoforge_play::PlayConnection {
+        let mut channels: Vec<String> = self
+            .negotiated_ids(Protocol::Play)
+            .map(str::to_owned)
+            .collect();
+        for c in &self.common_channels {
+            if !channels.contains(c) {
+                channels.push(c.clone());
+            }
+        }
+        neoforge_play::PlayConnection::new(
+            self.is_neoforge,
+            channels,
+            self.known_data_maps.clone(),
+        )
+    }
+
     fn negotiated_ids(&self, protocol: Protocol) -> impl Iterator<Item = &str> {
         self.negotiated
             .iter()
@@ -155,7 +177,10 @@ impl PendingConnection {
                 self.next_neoforge_task(neo, NeoForgeStep::ConfigFiles).await;
             }
             neoforge::DATA_MAPS_REPLY if self.neoforge.step == NeoForgeStep::DataMaps => {
-                // NeoForge's maps are all optional: nothing a client can lack.
+                // NeoForge's maps are all optional: nothing a client can lack. The
+                // known ones are synced in play (`ATTRIBUTE_KNOWN_DATA_MAPS`).
+                self.neoforge.known_data_maps =
+                    neoforge_play::read_data_maps_reply(data).unwrap_or_default();
                 self.next_neoforge_task(neo, NeoForgeStep::Enums).await;
             }
             neoforge::ENUMS_ACK if self.neoforge.step == NeoForgeStep::Enums => {
@@ -253,7 +278,7 @@ impl PendingConnection {
                 Err(error) => warn!("Could not write the frozen sync start: {error}"),
             }
             for (id, entries) in &registries {
-                match neoforge::frozen_payload(id, entries) {
+                match neoforge::frozen_payload(id, entries, &neoforge::frozen_aliases(id)) {
                     Ok(body) => self.send_neoforge_payload(neoforge::FROZEN, &body).await,
                     Err(error) => warn!("Could not write the frozen registry {id}: {error}"),
                 }

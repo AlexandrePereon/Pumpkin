@@ -321,6 +321,13 @@ const DATA_MAP_TYPES: [(&str, &[&str]); 7] = [
     ("minecraft:block_transformer", &["neoforge:block_transform_appenders"]),
 ];
 
+/// NeoForge's data map types with a network codec, per registry (the data maps sent in
+/// play, [`super::neoforge_play`]).
+#[must_use]
+pub fn synced_data_map_types() -> &'static [(&'static str, &'static [&'static str])] {
+    &DATA_MAP_TYPES
+}
+
 /// The vanilla enums NeoForge makes extensible and networked (`@NetworkedEnum`), with
 /// their network check, none extended, in the order of the `HashMap<String, …>` NeoForge
 /// writes them from.
@@ -496,6 +503,30 @@ pub fn install(set_file: &Path, dump: Option<&Path>) {
 }
 
 impl Server {
+    /// Whether a mod of the served set (or NeoForge, or Minecraft) is `id`: NeoForge's
+    /// `mod_loaded` condition.
+    #[must_use]
+    pub fn has_mod(&self, id: &str) -> bool {
+        matches!(id, "minecraft" | "neoforge") || self.mod_names.contains_key(id)
+    }
+
+    /// An attachment type's id in `neoforge:synced_attachment_types`, as the frozen sync
+    /// numbers it: NeoForge's own (none), then the mods', in order.
+    #[must_use]
+    pub fn synced_attachment_id(&self, name: &str) -> Option<u32> {
+        let mut entries: Vec<(String, u32)> = Vec::new();
+        if let Some((_, own)) = NEOFORGE_REGISTRIES
+            .iter()
+            .find(|(id, _)| *id == "neoforge:synced_attachment_types")
+        {
+            append(&mut entries, own.iter().map(|s| (*s).to_owned()));
+        }
+        if let Some(names) = self.registry_entries.get("neoforge:synced_attachment_types") {
+            append(&mut entries, names.iter().cloned());
+        }
+        entries.iter().find(|(n, _)| n == name).map(|(_, id)| *id)
+    }
+
     /// The server's channels of `protocol`, in the iteration order of
     /// `PAYLOAD_REGISTRATIONS.get(protocol)` (a `HashMap<Identifier, …>` filled in
     /// registration order).
@@ -999,7 +1030,11 @@ pub fn sync_start_payload(registries: &[&str]) -> Result<Vec<u8>, WritingError> 
 
 /// `FrozenRegistryPayload`: the registry, then its snapshot (id → name sorted by id, no
 /// aliases).
-pub fn frozen_payload(registry: &str, entries: &[(String, u32)]) -> Result<Vec<u8>, WritingError> {
+pub fn frozen_payload(
+    registry: &str,
+    entries: &[(String, u32)],
+    aliases: &[(String, String)],
+) -> Result<Vec<u8>, WritingError> {
     let mut sorted: Vec<&(String, u32)> = entries.iter().collect();
     sorted.sort_by_key(|(_, raw)| *raw);
     let mut out = Vec::new();
@@ -1011,8 +1046,33 @@ pub fn frozen_payload(registry: &str, entries: &[(String, u32)]) -> Result<Vec<u
         out.write_var_int(&VarInt(raw))?;
         out.write_string(name)?;
     }
-    out.write_var_int(&VarInt(0))?;
+    // A `TreeMap` by `Identifier::compareNamespaced`: namespace, then path.
+    let mut aliases: Vec<&(String, String)> = aliases.iter().collect();
+    aliases.sort_by(|(a, _), (b, _)| {
+        let split = |id: &str| -> (String, String) {
+            let full = qualified(id);
+            let (ns, path) = full.split_once(':').unwrap_or(("minecraft", ""));
+            (ns.to_owned(), path.to_owned())
+        };
+        split(a).cmp(&split(b))
+    });
+    out.write_var_int(&count(aliases.len())?)?;
+    for (from, to) in aliases {
+        out.write_string(&qualified(from))?;
+        out.write_string(&qualified(to))?;
+    }
     Ok(out)
+}
+
+/// The aliases a registry's frozen snapshot carries (`BaseMappedRegistry.aliases`): the
+/// mods' old block and item ids.
+#[must_use]
+pub fn frozen_aliases(registry: &str) -> Vec<(String, String)> {
+    match registry {
+        "minecraft:block" => pumpkin_data::block_extension::aliases(),
+        "minecraft:item" => pumpkin_data::item_extension::aliases(),
+        _ => Vec::new(),
+    }
 }
 
 /// `CommonVersionPayload`: the versions this side supports.

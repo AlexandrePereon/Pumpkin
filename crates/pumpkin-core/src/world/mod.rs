@@ -4675,6 +4675,8 @@ impl World {
         player.enqueue_set_held_item_packet(&CSetSelectedSlot::new(
             player.get_inventory().get_selected_slot() as i8,
         ));
+        // NeoForge mode (fork): the data maps and the recipe content.
+        crate::net::java::loader::neoforge_play::send_join_payloads(server, player);
 
         if client.version.load() >= JavaMinecraftVersion::V_1_20_2 {
             // Start waiting for level chunks. Sets the "Loading Terrain" screen (Added in 1.20.2)
@@ -4781,6 +4783,8 @@ impl World {
                 java_client.send_packet_now(data).await;
             }
         }
+        // NeoForge mode (fork): the player's own synced attachments.
+        crate::net::java::loader::neoforge_play::send_own_attachments(player);
         self.announce_player_join(player, server).await;
     }
 

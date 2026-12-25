@@ -9,7 +9,9 @@ use tracing::warn;
 use crate::net::java::chunk_data::CChunkData;
 use pumpkin_data::packet::CURRENT_MC_VERSION;
 use pumpkin_protocol::codec::var_int::VarInt;
-use pumpkin_protocol::java::client::play::{CChunkBatchEnd, CChunkBatchStart, CUnloadChunk};
+use pumpkin_protocol::java::client::play::{
+    CBundleDelimiter, CChunkBatchEnd, CChunkBatchStart, CCustomPayload, CUnloadChunk,
+};
 use pumpkin_protocol::ser::NetworkWriteExt;
 use pumpkin_protocol::{ClientPacket, MultiVersionJavaPacket};
 use pumpkin_util::math::vector2::Vector2;
@@ -610,7 +612,27 @@ impl ChunkSender {
             // A dropped packet (e.g. cancelled `PacketSentEvent`) never reached the client.
             let queued = match client {
                 ClientPlatform::Java(java_client) => {
-                    java_client.try_enqueue_packet_data(chunk.payload.clone())
+                    // NeoForge mode (fork): the chunk and its auxiliary light in one bundle.
+                    let light = crate::net::java::loader::neoforge_play::wants_auxiliary_light(
+                        java_client,
+                    );
+                    if light {
+                        java_client.try_send_packet(&CBundleDelimiter);
+                    }
+                    let queued = java_client.try_enqueue_packet_data(chunk.payload.clone());
+                    if light {
+                        if queued {
+                            java_client.try_send_packet(&CCustomPayload::new(
+                                crate::net::java::loader::neoforge_play::AUXILIARY_LIGHT,
+                                &crate::net::java::loader::neoforge_play::auxiliary_light_payload(
+                                    chunk.position.x,
+                                    chunk.position.y,
+                                ),
+                            ));
+                        }
+                        java_client.try_send_packet(&CBundleDelimiter);
+                    }
+                    queued
                 }
                 ClientPlatform::Bedrock(_) => {
                     client.try_enqueue_packet(chunk.payload.clone());
