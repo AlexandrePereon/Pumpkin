@@ -188,3 +188,25 @@ mod tests {
         assert!(install(vec![]).is_err());
     }
 }
+
+/// Item ids that name another item (vanilla's `MappedRegistry.addAlias`), by full id.
+static ALIASES: std::sync::RwLock<std::collections::BTreeMap<String, String>> =
+    std::sync::RwLock::new(std::collections::BTreeMap::new());
+
+/// Makes the item id `from` (`namespace:path`) an old name of the item `to`, as vanilla's
+/// `Registry.addAlias` does for a renamed item. Pumpkin's item lookups do not follow it yet;
+/// a registry sync that carries aliases (`NeoForge`'s frozen snapshots) lists it.
+pub fn add_alias(from: &str, to: &str) {
+    if let Ok(mut aliases) = ALIASES.write() {
+        aliases.insert(from.to_string(), to.to_string());
+    }
+}
+
+/// Every item alias (`from`, `to`), sorted by `from`.
+#[must_use]
+pub fn aliases() -> Vec<(String, String)> {
+    ALIASES.read().map_or_else(
+        |_| Vec::new(),
+        |aliases| aliases.iter().map(|(f, t)| (f.clone(), t.clone())).collect(),
+    )
+}

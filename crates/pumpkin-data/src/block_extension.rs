@@ -383,6 +383,16 @@ pub fn add_alias(from: &str, to: &str) {
     }
 }
 
+/// Every block alias (`from`, `to`), sorted by `from`: what a registry sync that carries
+/// aliases (`NeoForge`'s frozen snapshots) lists.
+#[must_use]
+pub fn aliases() -> Vec<(String, String)> {
+    ALIASES.read().map_or_else(
+        |_| Vec::new(),
+        |aliases| aliases.iter().map(|(f, t)| (f.clone(), t.clone())).collect(),
+    )
+}
+
 // Off the vanilla path: only names no block has get here.
 #[cold]
 #[inline(never)]
