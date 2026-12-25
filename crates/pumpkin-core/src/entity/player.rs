@@ -6333,6 +6333,11 @@ impl Player {
             return false;
         }
 
+        if let Some(server) = &server {
+            server
+                .block_registry
+                .player_will_destroy(&world, block, self, position, server, state);
+        }
         if gamemode == GameMode::Creative {
             let new_state = world.break_block(
                 position,

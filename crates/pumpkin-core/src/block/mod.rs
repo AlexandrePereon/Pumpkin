@@ -158,6 +158,12 @@ pub trait BlockBehaviour: Send + Sync {
 
     fn broken(&self, _args: BrokenArgs<'_>) {}
 
+    /// Vanilla's `Block.playerWillDestroy`: a player is about to break the block, which and
+    /// whose block entity are still in the world (`broken` runs once they are gone). Vanilla's
+    /// default (destroy particles, piglins angered, the `block_destroy` game event) is the
+    /// world's own break here.
+    fn player_will_destroy(&self, _args: BrokenArgs<'_>) {}
+
     fn on_neighbor_update(&self, _args: OnNeighborUpdateArgs<'_>) {}
 
     /// Called if a block state is replaced or it replaces another state

@@ -313,6 +313,9 @@ impl SimulatedPlayer {
             .upgrade()
             .ok_or_else(|| "Server stopped".to_string())?;
         let (block, state) = world.get_block_and_state(position);
+        server
+            .block_registry
+            .player_will_destroy(&world, block, &self.player, position, &server, state);
         let broken = world.break_block(
             position,
             Some(&self.player),

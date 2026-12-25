@@ -76,6 +76,9 @@ impl JavaClient {
                     // TODO: do validation
                     // TODO: Config
                     if gamemode == GameMode::Creative {
+                        server
+                            .block_registry
+                            .player_will_destroy(&world, block, player, &position, server, state);
                         // Block break & play sound
                         let new_state = world.break_block(
                             &position,
@@ -109,6 +112,14 @@ impl JavaClient {
                             } else {
                                 BlockFlags::SKIP_DROPS | BlockFlags::NOTIFY_ALL
                             };
+                            server.block_registry.player_will_destroy(
+                                &world,
+                                block,
+                                player,
+                                &position,
+                                server,
+                                broken_state,
+                            );
                             let new_state = world.break_block(&position, Some(player), flags);
                             if new_state.is_some() {
                                 server.block_registry.broken(
