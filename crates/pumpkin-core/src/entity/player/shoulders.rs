@@ -28,7 +28,36 @@ impl Shoulders {
     }
 }
 
+/// Fork: what a port runs when a shoulder entity is set (vanilla's `setShoulderEntityLeft` /
+/// `setShoulderEntityRight`, a mixin target): the player, the side (0 left, 1 right), the
+/// entity's data (empty when none) and whether the player's saved data is being read.
+pub type ShoulderHook = dyn Fn(&Player, usize, &NbtCompound, bool) + Send + Sync;
+
+static SHOULDER_HOOKS: std::sync::RwLock<Vec<Box<ShoulderHook>>> =
+    std::sync::RwLock::new(Vec::new());
+
+/// Fork: adds a [`ShoulderHook`], run in the order added.
+pub fn add_shoulder_hook(hook: Box<ShoulderHook>) {
+    SHOULDER_HOOKS
+        .write()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .push(hook);
+}
+
 impl Player {
+    fn run_shoulder_hooks(&self, side: usize, nbt: Option<&NbtCompound>, loading: bool) {
+        let hooks = SHOULDER_HOOKS
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if hooks.is_empty() {
+            return;
+        }
+        let empty = NbtCompound::new();
+        for hook in hooks.iter() {
+            hook(self, side, nbt.unwrap_or(&empty), loading);
+        }
+    }
+
     fn sync_shoulder(&self, side: usize, nbt: Option<&NbtCompound>) {
         let variant = nbt
             .filter(|n| n.get_string("id") == Some("minecraft:parrot"))
@@ -65,6 +94,9 @@ impl Player {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .world_age;
         self.sync_shoulder(side, shoulders.entities[side].as_ref());
+        let mounted = shoulders.entities[side].clone();
+        drop(shoulders);
+        self.run_shoulder_hooks(side, mounted.as_ref(), false);
         true
     }
 
@@ -94,6 +126,7 @@ impl Player {
                 }
                 if world.spawn_entity(parrot) {
                     self.sync_shoulder(side, None);
+                    self.run_shoulder_hooks(side, None, false);
                 } else {
                     // A plugin cancelled the spawn: keep the parrot instead of losing it.
                     self.shoulders
@@ -181,6 +214,14 @@ impl Player {
             self.sync_shoulder(side, shoulders.entities[side].as_ref());
         }
         shoulders.mounted_at = 0;
+        drop(shoulders);
+        // Vanilla sets both sides from the saved data, an empty compound for none.
+        for (side, name) in ["ShoulderEntityLeft", "ShoulderEntityRight"]
+            .iter()
+            .enumerate()
+        {
+            self.run_shoulder_hooks(side, nbt.get_compound(name), true);
+        }
     }
 }
 

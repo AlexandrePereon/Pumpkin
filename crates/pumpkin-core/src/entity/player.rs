@@ -2,6 +2,7 @@ pub mod advancement;
 pub mod client_move;
 pub mod client_push;
 mod shoulders;
+pub use shoulders::{ShoulderHook, add_shoulder_hook};
 pub mod simulated_player;
 pub mod statistics;
 
