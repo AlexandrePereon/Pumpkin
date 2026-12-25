@@ -6,6 +6,7 @@
 //! core — an extensible registry, a configuration-phase hook — are generic and
 //! belong upstream; the loader-specific encoding does not.
 
+pub mod client_loader;
 pub mod fabric;
 pub mod mod_protocol;
 pub mod neoforge;

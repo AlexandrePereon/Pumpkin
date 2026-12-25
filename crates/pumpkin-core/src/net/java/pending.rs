@@ -86,6 +86,12 @@ pub struct PendingConnection {
     pub client_channels: Vec<String>,
     /// `NeoForge`'s configuration (fork: [`super::login::neoforge_exchange`]).
     pub neoforge: super::login::neoforge_exchange::NeoForgeConnection,
+    /// The handshake this connection runs (fork, milestone 111), once decided: right after
+    /// the login acknowledgement on a server serving one loader, at the client's brand on
+    /// one serving both ([`super::loader::client_loader`]).
+    pub loader: Option<super::loader::client_loader::ClientLoader>,
+    /// Waiting for the client's brand to decide [`Self::loader`].
+    pub awaiting_brand: bool,
     /// For the connection packet events.
     server: Weak<Server>,
 }
@@ -141,6 +147,8 @@ impl PendingConnection {
             channel_exchange: super::login::channel_exchange::ChannelExchange::default(),
             client_channels: Vec::new(),
             neoforge: super::login::neoforge_exchange::NeoForgeConnection::default(),
+            loader: None,
+            awaiting_brand: false,
             server,
         }
     }
@@ -190,20 +198,36 @@ impl PendingConnection {
 
     pub async fn get_packet(&mut self) -> Option<RawPacket> {
         let close_token = self.close_token.clone();
-        let packet_result = tokio::select! {
-            () = close_token.cancelled() => {
-                debug!("Canceling pending connection packet processing");
-                return None;
-            },
-            () = tokio::time::sleep(HANDSHAKE_IDLE_TIMEOUT) => {
-                debug!(
-                    "Client {} sent nothing for {}s before finishing login, dropping it",
-                    self.id,
-                    HANDSHAKE_IDLE_TIMEOUT.as_secs()
-                );
-                return None;
-            },
-            res = self.network_reader.get_raw_packet() => res,
+        let packet_result = loop {
+            // Fork (milestone 111): a server serving both loaders waits a little for the
+            // client's brand, then answers a silent client in Fabric's handshake.
+            let wait = if self.awaiting_brand {
+                super::loader::client_loader::BRAND_WAIT
+            } else {
+                HANDSHAKE_IDLE_TIMEOUT
+            };
+            tokio::select! {
+                () = close_token.cancelled() => {
+                    debug!("Canceling pending connection packet processing");
+                    return None;
+                },
+                () = tokio::time::sleep(wait) => {
+                    if self.awaiting_brand
+                        && let Some(server) = self.server.upgrade()
+                    {
+                        debug!("Client {} sent no brand: Fabric's handshake", self.id);
+                        self.start_loader_handshake(&server).await;
+                        continue;
+                    }
+                    debug!(
+                        "Client {} sent nothing for {}s before finishing login, dropping it",
+                        self.id,
+                        HANDSHAKE_IDLE_TIMEOUT.as_secs()
+                    );
+                    return None;
+                },
+                res = self.network_reader.get_raw_packet() => break res,
+            }
         };
 
         match packet_result {
@@ -267,11 +291,33 @@ impl PendingConnection {
             let (payload, extras) = self.translate_outgoing(packet).await;
             for packet in payload.into_iter().chain(extras) {
                 if let Err(err) = self.network_writer.write_packet(packet).await {
-                    warn!("Failed to send a mod configuration packet to {}: {}", self.id, err);
+                    warn!(
+                        "Failed to send a mod configuration packet to {}: {}",
+                        self.id, err
+                    );
                     self.close();
                     return;
                 }
             }
+        }
+    }
+
+    /// Fork: a packet already written, framed with its id and sent at once.
+    pub async fn send_raw_packet_now(&mut self, packet_id: i32, payload: &[u8]) {
+        let Some(framed) = Self::frame_raw_packet(packet_id, payload) else {
+            return;
+        };
+        let (payload, extras) = self.translate_outgoing(framed).await;
+        for packet in payload.into_iter().chain(extras) {
+            if let Err(err) = self.network_writer.write_packet(packet).await {
+                warn!("Failed to send packet to client {}: {}", self.id, err);
+                self.close();
+                return;
+            }
+        }
+        if let Err(err) = self.network_writer.flush().await {
+            warn!("Failed to flush packet for client {}: {}", self.id, err);
+            self.close();
         }
     }
 
@@ -599,7 +645,7 @@ impl PendingConnection {
             id if id
                 == pumpkin_protocol::java::server::login::SLoginAcknowledged::to_id(version) =>
             {
-                Ok(self.handle_login_acknowledged().await)
+                Ok(self.handle_login_acknowledged(server).await)
             }
             _ => Err(ReadingError::Message(format!(
                 "Failed to handle packet id {} in Login State",
@@ -616,6 +662,10 @@ impl PendingConnection {
         debug!("Handling config group");
         let mut payload = &packet.payload[..];
         let version = CURRENT_MC_VERSION;
+
+        if self.awaiting_brand && self.detect_loader_at(server, packet).await? {
+            return Ok(None);
+        }
 
         match packet.id {
             id if id == SClientInformationConfig::to_id(version) => {
@@ -637,7 +687,7 @@ impl PendingConnection {
                 };
                 let config = self.config.clone().unwrap_or_default();
                 self.connection_state.store(ConnectionState::Play);
-                if let Some(neo) = crate::net::java::loader::neoforge::active() {
+                if let Some(neo) = self.neoforge_mode() {
                     self.finish_neoforge_configuration(neo).await;
                 }
                 if let Some(reason) = can_not_join(&profile, &self.address, server).await {
@@ -649,7 +699,8 @@ impl PendingConnection {
             }
             id if id == SKnownPacks::to_id(version) => {
                 let answer = SKnownPacks::read(&mut payload, &version)?;
-                let declared = crate::net::java::loader::neoforge::active()
+                let declared = self
+                    .neoforge_mode()
                     .map_or_else(crate::net::java::known_packs::extra, |neo| {
                         neo.known_packs.clone()
                     });
@@ -706,10 +757,70 @@ impl PendingConnection {
         }
     }
 
-    /// Fork: a configuration custom payload, first offered to the loader's handshake
-    /// (`NeoForge`'s on a `NeoForge`-mode server, else Fabric's).
+    /// Fork: the `NeoForge` server data when this connection runs `NeoForge`'s handshake
+    /// (milestone 111: per connection, not per server).
+    #[must_use]
+    pub fn neoforge_mode(&self) -> Option<&'static crate::net::java::loader::neoforge::Server> {
+        if self.loader == Some(crate::net::java::loader::client_loader::ClientLoader::NeoForge) {
+            crate::net::java::loader::neoforge::active()
+        } else {
+            None
+        }
+    }
+
+    /// Fork (milestone 111): the client's first configuration packet decides its loader
+    /// (vanilla's client sends its brand first). `true` when that packet was the brand, now
+    /// handled.
+    async fn detect_loader_at(
+        &mut self,
+        server: &Server,
+        packet: &RawPacket,
+    ) -> Result<bool, ReadingError> {
+        let version = CURRENT_MC_VERSION;
+        if packet.id == SPluginMessage::to_id(version) {
+            let mut payload = &packet.payload[..];
+            let message = SPluginMessage::read(&mut payload, &version)?;
+            if message.channel.starts_with(BRAND_CHANNEL_PREFIX) {
+                self.handle_plugin_message(message).await;
+                self.start_loader_handshake(server).await;
+                return Ok(true);
+            }
+        }
+        self.start_loader_handshake(server).await;
+        Ok(false)
+    }
+
+    /// Fork (milestone 111): decides the connection's loader from what it sent (its brand,
+    /// the handshake's host name) and starts that loader's handshake.
+    pub async fn start_loader_handshake(&mut self, _server: &Server) {
+        use crate::net::java::loader::client_loader::{self, ClientLoader};
+        self.awaiting_brand = false;
+        let loader = client_loader::detect(self.brand.as_deref(), &self.server_address);
+        self.loader = Some(loader);
+        if client_loader::detects() {
+            debug!(
+                "Client {} (brand {:?}): {} handshake",
+                self.id,
+                self.brand,
+                loader.name()
+            );
+        }
+        match (loader, crate::net::java::loader::neoforge::active()) {
+            (ClientLoader::NeoForge, Some(neo)) => self.start_neoforge_exchange(neo).await,
+            _ => {
+                // Fabric's channel exchange first; it sends the brand and starts the
+                // tasks when done (a Fabric server's brand comes after its exchange: a
+                // NeoForge client takes an early brand for a server that is not
+                // NeoForge's and leaves before it).
+                self.start_channel_exchange().await;
+            }
+        }
+    }
+
+    /// Fork: a configuration custom payload, first offered to the connection's loader's
+    /// handshake (`NeoForge`'s or Fabric's).
     async fn handle_config_plugin_message(&mut self, server: &Server, message: SPluginMessage<'_>) {
-        let handled = match crate::net::java::loader::neoforge::active() {
+        let handled = match self.neoforge_mode() {
             Some(neo) => {
                 self.handle_neoforge_payload(server, neo, message.channel, message.data)
                     .await
@@ -724,9 +835,9 @@ impl PendingConnection {
         }
     }
 
-    /// Fork: a configuration pong, for the loader's handshake.
+    /// Fork: a configuration pong, for the connection's loader's handshake.
     async fn handle_config_pong(&mut self, server: &Server, id: i32) {
-        match crate::net::java::loader::neoforge::active() {
+        match self.neoforge_mode() {
             Some(neo) => self.handle_neoforge_pong(server, neo, id).await,
             None => self.handle_exchange_pong(server, id).await,
         }

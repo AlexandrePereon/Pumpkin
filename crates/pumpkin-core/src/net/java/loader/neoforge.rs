@@ -401,7 +401,8 @@ pub struct Server {
 
 static SERVER: OnceLock<Server> = OnceLock::new();
 
-/// The NeoForge server data when this server runs NeoForge's handshake, else `None` (Fabric's).
+/// The NeoForge server data when this server serves NeoForge clients (alone or beside Fabric's:
+/// milestone 111, a connection's own handshake is `PendingConnection::loader`), else `None`.
 #[must_use]
 pub fn active() -> Option<&'static Server> {
     SERVER.get()

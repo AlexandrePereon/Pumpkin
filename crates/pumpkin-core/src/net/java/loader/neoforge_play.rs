@@ -499,12 +499,29 @@ pub fn sync_entity_update(
     else {
         return;
     };
-    // Every client of a NeoForge-mode server that got this far negotiated NeoForge's
-    // channels, `sync_attachments` among them.
-    world.send_to_tracking_players_and_self(
-        entity.get_entity(),
-        &CCustomPayload::new(SYNC_ATTACHMENTS, &body),
-    );
+    // Milestone 111: only the clients that ran NeoForge's handshake and negotiated the
+    // channel (a server serving both loaders also has Fabric's).
+    let packet = CCustomPayload::new(SYNC_ATTACHMENTS, &body);
+    let takes = |player: &crate::entity::player::Player| match player.client.as_ref() {
+        crate::net::ClientPlatform::Java(client) => client
+            .neoforge
+            .as_deref()
+            .is_some_and(|c| c.has_channel(SYNC_ATTACHMENTS)),
+        _ => false,
+    };
+    world.send_to_tracking_players_filtered(entity.get_entity(), &packet, takes);
+    if let Some(player) = world.get_player_by_id(entity.get_entity().entity_id)
+        && takes(&player)
+    {
+        player.try_send_client_packet(&packet);
+    }
+}
+
+/// Whether `player` ran NeoForge's handshake (milestone 111: per connection on a server
+/// serving both loaders).
+#[must_use]
+pub fn is_neoforge_player(player: &crate::entity::player::Player) -> bool {
+    matches!(player.client.as_ref(), crate::net::ClientPlatform::Java(client) if client.neoforge.is_some())
 }
 
 /// Sends a chunk's `auxiliary_light_data` right after the chunk, in one bundle with it

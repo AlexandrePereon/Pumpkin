@@ -184,6 +184,10 @@ impl JavaClient {
         config: PlayerConfig,
     ) -> Self {
         let (send, recv) = tokio::sync::mpsc::unbounded_channel();
+        // Fork: what NeoForge's handshake negotiated, for a connection that ran it.
+        let neoforge = pending
+            .neoforge_mode()
+            .map(|_| Arc::new(pending.neoforge.play()));
 
         Self {
             id: pending.id,
@@ -219,7 +223,7 @@ impl JavaClient {
             above_ground_vehicle_tick_count: AtomicI32::new(0),
             suspend_flushing: Arc::new(AtomicBool::new(false)),
             chat_chain: std::sync::Mutex::new(None),
-            neoforge: loader::neoforge::active().map(|_| Arc::new(pending.neoforge.play())),
+            neoforge,
         }
     }
 
@@ -1430,8 +1434,9 @@ impl JavaClient {
                 self.handle_configuration_acknowledged(player);
             }
             // A mod's own protocol packet (Create's), handed to its registered receiver.
-            id if crate::net::java::extension_packets::dispatch_play(player, server, id, payload) => {
-            }
+            id if crate::net::java::extension_packets::dispatch_play(
+                player, server, id, payload,
+            ) => {}
             _ => {
                 warn!("Failed to handle player packet id {}", packet_id);
             }

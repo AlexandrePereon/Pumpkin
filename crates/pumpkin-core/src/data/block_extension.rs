@@ -44,11 +44,17 @@ pub struct BlockExtensionConfig {
     /// Hand-written blocks copying a vanilla block. Ignored when a dump is set.
     pub blocks: Vec<HandWrittenBlock>,
     /// The mod loader whose handshake this server speaks (fork, milestone 103): `fabric`
-    /// (the default) or `neoforge`. One loader per server.
+    /// (the default) or `neoforge`. One loader per server; `loaders` takes precedence.
     pub loader: Option<String>,
+    /// The loaders this server serves (fork, milestone 111): `["fabric", "neoforge"]`
+    /// detects each connection's loader and answers it in its own handshake.
+    pub loaders: Vec<String>,
     /// For `neoforge`: the set's `NeoForge` file (`scripts/lock.py neoforge-server <set>`),
     /// relative to the server's working directory.
     pub neoforge: Option<PathBuf>,
+    /// World packs only one loader's clients are told about, by folder name (milestone
+    /// 111: `{"neoforge": ["neoforge"]}`, `NeoForge`'s own pack on a server serving both).
+    pub loader_packs: BTreeMap<String, Vec<String>>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -124,17 +130,7 @@ pub fn load_and_install() {
         super::synced_registry_extension::install_dynamic_from_dump(dir);
         crate::net::java::extension_packets::install_from_dump(dir);
     }
-    match (config.loader.as_deref(), &config.neoforge) {
-        (None | Some("fabric"), _) => {}
-        (Some("neoforge"), Some(file)) => crate::net::java::loader::neoforge::install(
-            file,
-            config.extractor_dump.as_deref(),
-        ),
-        (Some("neoforge"), None) => {
-            warn!("block_extension.json: loader neoforge needs a `neoforge` file; Fabric's handshake stays");
-        }
-        (Some(other), _) => warn!("block_extension.json: unknown loader {other}; Fabric's handshake stays"),
-    }
+    install_loaders(&config);
 
     let (entries, block_entity_types) = match &config.extractor_dump {
         Some(dir) => match from_dump(dir) {
@@ -166,6 +162,54 @@ pub fn load_and_install() {
     match block_extension::install(entries) {
         Ok(()) => info!("Installed {count} extension block(s)"),
         Err(error) => warn!("Could not install the block extension: {error}"),
+    }
+}
+
+/// The loaders `block_extension.json` names (`loaders`, else `loader`, else Fabric), with
+/// `NeoForge`'s server data when it is one of them (fork, milestones 103 and 111).
+fn install_loaders(config: &BlockExtensionConfig) {
+    use crate::net::java::loader::client_loader::{self, ClientLoader};
+    let names: Vec<&str> = if config.loaders.is_empty() {
+        vec![config.loader.as_deref().unwrap_or("fabric")]
+    } else {
+        config.loaders.iter().map(String::as_str).collect()
+    };
+    let mut fabric = false;
+    let mut neoforge = false;
+    for name in names {
+        match name {
+            "fabric" => fabric = true,
+            "neoforge" => {
+                if let Some(file) = &config.neoforge {
+                    crate::net::java::loader::neoforge::install(
+                        file,
+                        config.extractor_dump.as_deref(),
+                    );
+                    neoforge = crate::net::java::loader::neoforge::active().is_some();
+                } else {
+                    warn!(
+                        "block_extension.json: loader neoforge needs a `neoforge` file; not served"
+                    );
+                }
+            }
+            other => warn!("block_extension.json: unknown loader {other}"),
+        }
+    }
+    let mut packs = Vec::new();
+    for (loader, names) in &config.loader_packs {
+        let loader = match loader.as_str() {
+            "fabric" => ClientLoader::Fabric,
+            "neoforge" => ClientLoader::NeoForge,
+            other => {
+                warn!("block_extension.json: loader_packs names an unknown loader {other}");
+                continue;
+            }
+        };
+        packs.extend(names.iter().map(|pack| (pack.clone(), loader)));
+    }
+    client_loader::set_served(fabric, neoforge, packs);
+    if client_loader::detects() {
+        info!("Serving Fabric and NeoForge clients: each connection's loader is detected");
     }
 }
 
@@ -289,7 +333,10 @@ fn from_dump(dir: &Path) -> Result<(Vec<ExtensionBlock>, Vec<&'static str>), Str
         );
     }
     let _ = PAST_STATE_IDS.set(past);
-    Ok((entries, block_entity_types_from_dump(&blocks.block_entity_types)?))
+    Ok((
+        entries,
+        block_entity_types_from_dump(&blocks.block_entity_types)?,
+    ))
 }
 
 static PAST_STATE_IDS: OnceLock<Vec<(&'static str, u16)>> = OnceLock::new();
@@ -423,21 +470,37 @@ static SHAPE_INDICES: OnceLock<Vec<u16>> = OnceLock::new();
 /// by value: one Pumpkin has keeps its index, any other is appended after the
 /// generated table. Shapes are server-side only; no client sees the indices.
 fn install_shapes(shapes: &[DumpShape]) -> Result<(), String> {
-    let key = |min: [f64; 3], max: [f64; 3]| min.into_iter().chain(max).map(f64::to_bits).collect::<Vec<_>>();
+    let key = |min: [f64; 3], max: [f64; 3]| {
+        min.into_iter()
+            .chain(max)
+            .map(f64::to_bits)
+            .collect::<Vec<_>>()
+    };
     let ours: HashMap<Vec<u64>, usize> = COLLISION_SHAPES
         .iter()
         .enumerate()
-        .map(|(index, b)| (key([b.min.x, b.min.y, b.min.z], [b.max.x, b.max.y, b.max.z]), index))
+        .map(|(index, b)| {
+            (
+                key([b.min.x, b.min.y, b.min.z], [b.max.x, b.max.y, b.max.z]),
+                index,
+            )
+        })
         .collect();
     let mut extra = Vec::new();
     let mut indices = Vec::with_capacity(shapes.len());
     for dump in shapes {
-        let index = ours.get(&key(dump.min, dump.max)).copied().unwrap_or_else(|| {
-            let [x, y, z] = dump.min;
-            let [x2, y2, z2] = dump.max;
-            extra.push(BoundingBox::new(Vector3::new(x, y, z), Vector3::new(x2, y2, z2)));
-            COLLISION_SHAPES.len() + extra.len() - 1
-        });
+        let index = ours
+            .get(&key(dump.min, dump.max))
+            .copied()
+            .unwrap_or_else(|| {
+                let [x, y, z] = dump.min;
+                let [x2, y2, z2] = dump.max;
+                extra.push(BoundingBox::new(
+                    Vector3::new(x, y, z),
+                    Vector3::new(x2, y2, z2),
+                ));
+                COLLISION_SHAPES.len() + extra.len() - 1
+            });
         indices.push(u16::try_from(index).map_err(|_| "blocks.json: too many shapes")?);
     }
     SHAPE_INDICES

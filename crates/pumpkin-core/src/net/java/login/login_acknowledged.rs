@@ -3,7 +3,10 @@ use super::*;
 use pumpkin_util::version::JavaMinecraftVersion;
 
 impl PendingConnection {
-    pub async fn handle_login_acknowledged(&mut self) -> Option<PacketHandlerResult> {
+    pub async fn handle_login_acknowledged(
+        &mut self,
+        server: &Server,
+    ) -> Option<PacketHandlerResult> {
         debug!("Handling login acknowledgement");
         // Only valid once `CLoginSuccess` went out. Without this the claimed
         // profile from `SLoginStart` reaches the config phase, and from there the
@@ -14,16 +17,14 @@ impl PendingConnection {
             return Some(PacketHandlerResult::Stop);
         }
         self.connection_state.store(ConnectionState::Config);
-        // Fork: NeoForge's handshake sends the brand and the links after its negotiation.
-        if let Some(neo) = crate::net::java::loader::neoforge::active() {
-            self.start_neoforge_exchange(neo).await;
-            debug!("login acknowledged (NeoForge handshake)");
+        // Fork: the loader's handshake (milestone 111: on a server serving both loaders,
+        // at the client's brand, its first configuration packet).
+        if crate::net::java::loader::client_loader::detects() {
+            self.awaiting_brand = true;
+            debug!("login acknowledged (waiting for the client's brand)");
             return None;
         }
-        // Fork: Fabric's channel exchange first; it sends the brand and starts the tasks
-        // below when done (a Fabric server's brand comes after its exchange: a NeoForge client
-        // takes an early brand for a server that is not NeoForge's and leaves before it).
-        self.start_channel_exchange().await;
+        self.start_loader_handshake(server).await;
         debug!("login acknowledged");
         None
     }
@@ -132,7 +133,7 @@ impl PendingConnection {
         let features = server.get_enabled_features();
         self.send_packet_now(&CFeatureFlags::new(&features)).await;
         // Fork: NeoForge's frozen registry sync runs first, the known packs after its echo.
-        if let Some(neo) = crate::net::java::loader::neoforge::active() {
+        if let Some(neo) = self.neoforge_mode() {
             self.send_neoforge_early_tasks(server, neo).await;
             return;
         }
