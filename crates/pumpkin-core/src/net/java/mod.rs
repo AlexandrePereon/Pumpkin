@@ -167,7 +167,7 @@ pub struct JavaClient {
     pub above_ground_vehicle_tick_count: AtomicI32,
     /// Vanilla `suspendFlushingOnServerThread`.
     suspend_flushing: Arc<AtomicBool>,
-    /// What a NeoForge-mode connection negotiated, for the play phase's NeoForge payloads
+    /// What a `NeoForge`-mode connection negotiated, for the play phase's `NeoForge` payloads
     /// (fork: [`loader::neoforge_play`]); `None` on a Fabric-mode server.
     pub neoforge: Option<Arc<loader::neoforge_play::PlayConnection>>,
     /// The task of the player's last chat command or message: the next one

@@ -324,7 +324,7 @@ const DATA_MAP_TYPES: [(&str, &[&str]); 7] = [
 /// NeoForge's data map types with a network codec, per registry (the data maps sent in
 /// play, [`super::neoforge_play`]).
 #[must_use]
-pub fn synced_data_map_types() -> &'static [(&'static str, &'static [&'static str])] {
+pub const fn synced_data_map_types() -> &'static [(&'static str, &'static [&'static str])] {
     &DATA_MAP_TYPES
 }
 

@@ -28,9 +28,11 @@ impl Shoulders {
     }
 }
 
-/// Fork: what a port runs when a shoulder entity is set (vanilla's `setShoulderEntityLeft` /
-/// `setShoulderEntityRight`, a mixin target): the player, the side (0 left, 1 right), the
-/// entity's data (empty when none) and whether the player's saved data is being read.
+/// Fork: what a port runs when a shoulder entity is set.
+///
+/// Vanilla's `setShoulderEntityLeft` / `setShoulderEntityRight`, a mixin target: the player,
+/// the side (0 left, 1 right), the entity's data (empty when none) and whether the player's
+/// saved data is being read.
 pub type ShoulderHook = dyn Fn(&Player, usize, &NbtCompound, bool) + Send + Sync;
 
 static SHOULDER_HOOKS: std::sync::RwLock<Vec<Box<ShoulderHook>>> =
