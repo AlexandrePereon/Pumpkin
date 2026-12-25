@@ -10,7 +10,7 @@ impl PendingConnection {
     /// Registries and tags are sent in the 26.3 format; for older clients the multiversion
     /// plugin rewrites them in `JavaConnectionPacketSentEvent`.
     pub async fn handle_known_packs(&mut self, server: &Server) {
-        let neoforge = crate::net::java::loader::neoforge::active();
+        let neoforge = self.neoforge_mode();
         // Fabric's registry sync goes first. Tag packets reference registry
         // entries by integer id, so the client has to agree on those ids before
         // anything that uses them arrives. (NeoForge's frozen sync already ran.)
@@ -35,7 +35,31 @@ impl PendingConnection {
             // A NeoForge server sends vanilla's synchronised registries only (and the mods'
             // synced datapack registries, none here); Pumpkin also syncs every registry a
             // pack's folders name, which a NeoForge client would be sent as unknown data.
-            synced.retain(|reg| server.datapack_manager.is_base_synced_registry(&reg.registry_id));
+            synced.retain(|reg| {
+                server
+                    .datapack_manager
+                    .is_base_synced_registry(&reg.registry_id)
+            });
+        } else if crate::net::java::loader::client_loader::detects() {
+            // Fork (milestone 111): a Fabric client on a server serving both loaders is not
+            // told the entries only NeoForge's packs add (numbered last: no other id moves).
+            for reg in &mut synced {
+                let only = server
+                    .datapack_manager
+                    .loader_only_entries(&reg.registry_id);
+                if !only.is_empty() {
+                    reg.registry_entries.retain(|e| {
+                        !only.contains(&e.entry_id)
+                            && !only.contains(&format!("minecraft:{}", e.entry_id))
+                    });
+                }
+            }
+            synced.retain(|reg| {
+                !reg.registry_entries.is_empty()
+                    || server
+                        .datapack_manager
+                        .is_base_synced_registry(&reg.registry_id)
+            });
         }
         for reg in &synced {
             self.send_packet_now(&CRegistryData::new(&reg.registry_id, &reg.registry_entries))
@@ -49,7 +73,18 @@ impl PendingConnection {
                 tags.push(key);
             }
         }
-        self.send_packet_now(&CUpdateTags::new(&tags)).await;
+        // Fork (milestone 111): on a server serving both loaders, NeoForge's clients get
+        // their own tags (NeoForge's pack, its convention tags).
+        match neoforge.and(crate::data::datapack::tag_extension_loader::neoforge_tags_body()) {
+            Some(body) => {
+                self.send_raw_packet_now(
+                    pumpkin_data::packet::clientbound::config::UPDATE_TAGS.to_id(version),
+                    body,
+                )
+                .await;
+            }
+            None => self.send_packet_now(&CUpdateTags::new(&tags)).await,
+        }
         if let Some(neo) = neoforge {
             // NeoForge's tasks follow vanilla's; the last one ends configuration.
             self.next_neoforge_task(neo, super::neoforge_exchange::NeoForgeStep::CommonVersion)

@@ -18,7 +18,7 @@ pub mod trade_loader;
 pub mod worldgen_loader;
 
 use std::cell::Cell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::fs;
 use std::io::Read;
@@ -338,14 +338,60 @@ impl DatapackManager {
             tags: &mut all_tags,
         };
 
+        // Fork (milestone 111): on a server serving both loaders, the packs only one loader's
+        // clients see load last, and the registry entries only they add are numbered after
+        // every shared entry, so the other loader's clients can be sent the registries
+        // without them and the same ids.
+        let (shared_packs, loader_packs): (Vec<String>, Vec<String>) = enabled_packs
+            .iter()
+            .cloned()
+            .partition(|pack| crate::net::java::loader::client_loader::pack_loader(pack).is_none());
         load_enabled_packs(
             &datapacks_dir,
-            enabled_packs,
+            &shared_packs,
             &mut acc,
             &mut loaded_packs_vec,
         );
+        let mut loader_only: HashMap<String, HashSet<String>> = HashMap::new();
+        if !loader_packs.is_empty() {
+            let registries_before: HashMap<String, HashSet<String>> = acc
+                .dynamic_registries
+                .iter()
+                .map(|(registry, entries)| (registry.clone(), entries.keys().cloned().collect()))
+                .collect();
+            let damage_types_before: HashSet<String> = acc.damage_types.keys().cloned().collect();
+            load_enabled_packs(
+                &datapacks_dir,
+                &loader_packs,
+                &mut acc,
+                &mut loaded_packs_vec,
+            );
+            for (registry, entries) in acc.dynamic_registries.iter() {
+                let before = registries_before.get(registry);
+                let added: HashSet<String> = entries
+                    .keys()
+                    .filter(|entry| before.is_none_or(|b| !b.contains(*entry)))
+                    .cloned()
+                    .collect();
+                if !added.is_empty() {
+                    loader_only.insert(registry.clone(), added);
+                }
+            }
+            let damage_types: HashSet<String> = acc
+                .damage_types
+                .keys()
+                .filter(|id| !damage_types_before.contains(*id))
+                .cloned()
+                .collect();
+            if !damage_types.is_empty() {
+                loader_only.insert("minecraft:damage_type".to_owned(), damage_types);
+            }
+        }
 
-        let damage_type_registry = build_damage_type_registry(all_damage_type_defs);
+        let damage_type_registry = build_damage_type_registry(
+            all_damage_type_defs,
+            loader_only.get("minecraft:damage_type"),
+        );
 
         recipe_manager.set_recipes(all_recipes);
         recipe_manager.set_raw_recipes(raw_recipes);
@@ -382,6 +428,8 @@ impl DatapackManager {
         }
         self.dynamic_registry_manager
             .apply_custom_registries(&all_dynamic_registries);
+        self.dynamic_registry_manager
+            .set_loader_only_last(loader_only);
 
         *self
             .damage_types
@@ -918,6 +966,14 @@ impl DatapackManager {
     #[must_use]
     pub fn is_base_synced_registry(&self, registry_id: &str) -> bool {
         self.dynamic_registry_manager.is_base_synced(registry_id)
+    }
+
+    /// Fork (milestone 111): the entries of `registry_id` that only one loader's packs add
+    /// (numbered after the others), left out for the other loader's clients.
+    #[must_use]
+    pub fn loader_only_entries(&self, registry_id: &str) -> HashSet<String> {
+        self.dynamic_registry_manager
+            .loader_only_entries(registry_id)
     }
 
     #[must_use]
@@ -1839,6 +1895,7 @@ fn parse_structure_resource_location(resource_location: &str) -> Result<(&str, &
 
 fn build_damage_type_registry(
     mut all_damage_type_defs: HashMap<String, DamageTypeDefinition>,
+    loader_only: Option<&HashSet<String>>,
 ) -> DamageTypeRegistry {
     let mut damage_type_registry: DamageTypeRegistry = HashMap::new();
     let mut next_custom_id = 51u8;
@@ -1847,6 +1904,8 @@ fn build_damage_type_registry(
 
     let mut sorted_ids: Vec<String> = all_damage_type_defs.keys().cloned().collect();
     sorted_ids.sort();
+    // Fork (milestone 111): one loader's own damage types after the shared ones.
+    sorted_ids.sort_by_key(|id| loader_only.is_some_and(|only| only.contains(id)));
 
     for id in sorted_ids {
         let Some(def) = all_damage_type_defs.remove(&id) else {

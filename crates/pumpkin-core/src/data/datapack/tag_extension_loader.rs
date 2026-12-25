@@ -130,7 +130,9 @@ fn load_other_registries(namespace: &str, tags_dir: &Path, raw: &mut RawTags) ->
     for registry_id in ids {
         // `tags/<path>`, a mod's registries too: 26.3's `Registries.tagsDirPath` drops the
         // registry's namespace (`create:contraption_type` → `tags/contraption_type`).
-        let folder = registry_id.split_once(':').map_or(registry_id, |(_, path)| path);
+        let folder = registry_id
+            .split_once(':')
+            .map_or(registry_id, |(_, path)| path);
         let known = REGISTRIES.iter().any(|(f, _)| *f == folder)
             || RegistryKey::ALL
                 .iter()
@@ -235,8 +237,12 @@ fn load_recursive(
 /// worldgen loader: datapack features name block tags, a pack's own among them.
 /// Tags do not change on `/reload`, which also sends the client none.
 pub fn install_from_packs(world_path: &Path, enabled_packs: &[String], ids: DynamicIds<'_>) {
+    use crate::net::java::loader::client_loader;
     let datapacks = world_path.join("datapacks");
+    // Fork (milestone 111): every pack's tags (NeoForge's view on a server serving both
+    // loaders), and those of the packs every client is told about (the server's own).
     let mut raw = RawTags::default();
+    let mut shared = RawTags::default();
     for pack in enabled_packs {
         let name = pack
             .strip_prefix("file/")
@@ -255,38 +261,148 @@ pub fn install_from_packs(world_path: &Path, enabled_packs: &[String], ids: Dyna
         };
         let mut namespaces: Vec<_> = namespaces.flatten().map(|e| e.path()).collect();
         namespaces.sort();
+        let everyone = client_loader::pack_loader(name).is_none();
         for namespace in namespaces {
             let tags = namespace.join("tags");
             if let Some(name) = namespace.file_name().and_then(|n| n.to_str())
                 && tags.is_dir()
             {
                 load_tags_from_dir(name, &tags, &mut raw);
+                if everyone {
+                    load_tags_from_dir(name, &tags, &mut shared);
+                }
             }
         }
     }
-    if crate::net::java::loader::neoforge::active().is_some() {
-        // Fork, NeoForge mode (milestone 103): Pumpkin's compiled `c:` tags are Fabric's
-        // convention tags; a NeoForge server's come from NeoForge's own pack alone.
-        let convention: Vec<(RegistryKey, String)> = raw
-            .tags
-            .iter()
-            .flat_map(|(key, files)| {
-                files
-                    .keys()
-                    .filter(|name| name.starts_with("c:"))
-                    .map(move |name| (*key, name.clone()))
-            })
-            .collect();
-        raw.replaced.extend(convention);
+    if client_loader::serves_neoforge() {
+        // Fork, NeoForge (milestone 103): Pumpkin's compiled `c:` tags are Fabric's
+        // convention tags; a NeoForge server's come from the packs alone (NeoForge's own).
+        replace_convention_tags(&mut raw);
     }
-    install(&raw, ids);
+    if client_loader::detects() {
+        // Both loaders (milestone 111): the server and Fabric's clients keep the shared
+        // packs' tags over the compiled ones; NeoForge's clients are sent their own view.
+        match view_body(&raw, ids) {
+            Ok(body) => {
+                if NEOFORGE_TAGS.set(body).is_err() {
+                    warn!("NeoForge's tag view was already built");
+                }
+            }
+            Err(error) => warn!("Could not write NeoForge's tag view: {error}"),
+        }
+        install(&shared, ids);
+    } else if client_loader::only_neoforge() {
+        install(&raw, ids);
+    } else {
+        install(&shared, ids);
+    }
 }
 
-/// Resolves the tags read and installs them, once.
-fn install(raw: &RawTags, ids: DynamicIds<'_>) {
-    if raw.is_empty() {
-        return;
+/// `NeoForge`'s convention tags: every `c:` tag the packs define replaces Pumpkin's compiled
+/// one (Fabric's).
+fn replace_convention_tags(raw: &mut RawTags) {
+    let convention: Vec<(RegistryKey, String)> = raw
+        .tags
+        .iter()
+        .flat_map(|(key, files)| {
+            files
+                .keys()
+                .filter(|name| name.starts_with("c:"))
+                .map(move |name| (*key, name.clone()))
+        })
+        .collect();
+    raw.replaced.extend(convention);
+}
+
+/// `NeoForge`'s clients' tags on a server serving both loaders, as `UpdateTags`' body.
+static NEOFORGE_TAGS: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
+
+/// The body of `UpdateTags` for `NeoForge`'s clients on a server serving both loaders
+/// (fork, milestone 111); `None` on a server serving one loader, whose clients are sent
+/// the installed tags.
+#[must_use]
+pub fn neoforge_tags_body() -> Option<&'static [u8]> {
+    NEOFORGE_TAGS.get().map(Vec::as_slice)
+}
+
+/// The tags `raw` resolves to, written as `UpdateTags`' body as
+/// `pumpkin_protocol::java::client::config::write_registry_tags` writes the installed
+/// ones: each registry with compiled tags, vanilla's tags each replaced by the packs'
+/// version, then the packs' own by name; then the registries outside [`RegistryKey`].
+fn view_body(
+    raw: &RawTags,
+    ids: DynamicIds<'_>,
+) -> Result<Vec<u8>, pumpkin_protocol::ser::WritingError> {
+    use pumpkin_protocol::codec::var_int::VarInt;
+    use pumpkin_protocol::ser::NetworkWriteExt;
+    let (tags, other) = resolve(raw, ids);
+    let version = pumpkin_data::packet::CURRENT_MC_VERSION;
+    let keys: Vec<RegistryKey> = RegistryKey::NETWORK_KEYS
+        .iter()
+        .copied()
+        .filter(|&key| {
+            pumpkin_data::tag::get_registry_key_tags(version, key)
+                .is_some_and(|map| !map.is_empty())
+                && key.is_valid_for_version(version)
+        })
+        .collect();
+    let len = |n: usize| -> Result<VarInt, pumpkin_protocol::ser::WritingError> {
+        i32::try_from(n).map(VarInt).map_err(|_| {
+            pumpkin_protocol::ser::WritingError::Message(format!("{n} is not a VarInt"))
+        })
+    };
+    let mut out = Vec::new();
+    out.write_var_int(&len(keys.len() + other.len())?)?;
+    let write_registry = |out: &mut Vec<u8>,
+                          registry: &str,
+                          entries: &[(&str, &[u16])]|
+     -> Result<(), pumpkin_protocol::ser::WritingError> {
+        out.write_string(registry)?;
+        out.write_var_int(&len(entries.len())?)?;
+        for (name, values) in entries {
+            out.write_string_bounded(name, u16::MAX as usize)?;
+            out.write_list(values, |p, &id| p.write_var_int(&VarInt::from(id)))?;
+        }
+        Ok(())
+    };
+    for key in keys {
+        let vanilla = get_latest_map(key);
+        let own: HashMap<&str, &[u16]> = tags
+            .iter()
+            .filter(|t| t.registry == key)
+            .map(|t| (t.name.as_str(), t.ids.as_slice()))
+            .collect();
+        let mut entries: Vec<(&str, &[u16])> = vanilla
+            .entries()
+            .map(|(name, tag)| (*name, own.get(name).copied().unwrap_or(tag.1)))
+            .collect();
+        let mut added: Vec<(&str, &[u16])> = own
+            .iter()
+            .filter(|(name, _)| !vanilla.contains_key(**name))
+            .map(|(name, ids)| (*name, *ids))
+            .collect();
+        added.sort_unstable_by_key(|(name, _)| *name);
+        entries.extend(added);
+        write_registry(
+            &mut out,
+            &format!("minecraft:{}", key.identifier_string()),
+            &entries,
+        )?;
     }
+    for registry in &other {
+        let mut entries: Vec<(&str, &[u16])> = registry
+            .tags
+            .iter()
+            .map(|(name, ids)| (name.as_str(), ids.as_slice()))
+            .collect();
+        entries.sort_unstable_by_key(|(name, _)| *name);
+        write_registry(&mut out, &registry.registry, &entries)?;
+    }
+    Ok(out)
+}
+
+/// Every tag `raw` holds, resolved: those of [`RegistryKey`]s, then the other registries'.
+fn resolve(raw: &RawTags, ids: DynamicIds<'_>) -> (Vec<ExtensionTag>, Vec<OtherRegistryTags>) {
     let mut tags = Vec::new();
     for (&key, files) in &raw.tags {
         tags.extend(
@@ -313,6 +429,15 @@ fn install(raw: &RawTags, ids: DynamicIds<'_>) {
             }
         })
         .collect();
+    (tags, other)
+}
+
+/// Resolves the tags read and installs them, once.
+fn install(raw: &RawTags, ids: DynamicIds<'_>) {
+    if raw.is_empty() {
+        return;
+    }
+    let (tags, other) = resolve(raw, ids);
     if !other.is_empty()
         && let Err(error) = tag_extension::install_other(other)
     {
@@ -401,7 +526,9 @@ impl<'a> Resolver<'a> {
                 name.strip_prefix("minecraft:").unwrap_or(name),
             )
             .map(|fluid| fluid.id)
-            .or_else(|| crate::data::synced_registry_extension::built_in_id("minecraft:fluid", name)),
+            .or_else(|| {
+                crate::data::synced_registry_extension::built_in_id("minecraft:fluid", name)
+            }),
             // Vanilla's, or a pack's own once installed (before the tags are read).
             RegistryKey::WorldgenBiome => {
                 Biome::from_name(name.strip_prefix("minecraft:").unwrap_or(name))
@@ -552,7 +679,11 @@ impl<'a> Resolver<'a> {
 /// A block of the dump past Pumpkin's 16-bit state ids (not installed): its raw id, so that
 /// the tags a client is sent name it as a real server's do.
 fn past_state_id(name: &str) -> Option<u16> {
-    let name = if name.contains(':') { name.to_owned() } else { format!("minecraft:{name}") };
+    let name = if name.contains(':') {
+        name.to_owned()
+    } else {
+        format!("minecraft:{name}")
+    };
     crate::data::block_extension::past_state_ids()
         .iter()
         .find(|(n, _)| *n == name)
@@ -605,7 +736,10 @@ mod tests {
         // A later pack's value adds it back.
         let files = BTreeMap::from([(
             "minecraft:oak_logs".to_owned(),
-            vec![removal("minecraft:oak_log"), entry("minecraft:oak_log", true)],
+            vec![
+                removal("minecraft:oak_log"),
+                entry("minecraft:oak_log", true),
+            ],
         )]);
         let tags = resolve(&files, &HashSet::new());
         assert!(ids(&tags, "minecraft:oak_logs").unwrap().contains(&oak));
@@ -700,4 +834,3 @@ mod tests {
         assert!(ids(&tags, "verse:broken").is_none());
     }
 }
-

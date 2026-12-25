@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::RwLock;
 
 use pumpkin_data::packet::CURRENT_MC_VERSION;
@@ -100,6 +100,8 @@ pub struct DynamicRegistryManager {
     synced_order: RwLock<Vec<String>>,
     base_registries: HashMap<String, DynamicRegistry>,
     base_synced_order: Vec<String>,
+    /// Fork (milestone 111): per registry, the entries only one loader's packs add.
+    loader_only: RwLock<HashMap<String, HashSet<String>>>,
 }
 
 impl Default for DynamicRegistryManager {
@@ -131,7 +133,66 @@ impl DynamicRegistryManager {
             base_synced_order: synced_order.clone(),
             registries: RwLock::new(registries),
             synced_order: RwLock::new(synced_order),
+            loader_only: RwLock::new(HashMap::new()),
         }
+    }
+
+    /// Fork (milestone 111): moves each registry's entries that only one loader's packs add
+    /// after the others (their order kept), so that leaving them out keeps every other id.
+    pub fn set_loader_only_last(&self, loader_only: HashMap<String, HashSet<String>>) {
+        let mut reg_guard = self
+            .registries
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        for (registry_id, only) in &loader_only {
+            let key = if registry_id.contains(':') {
+                registry_id.clone()
+            } else {
+                format!("minecraft:{registry_id}")
+            };
+            if let Some(registry) = reg_guard.get_mut(&key) {
+                let is_only = |e: &RegistryEntryData| {
+                    only.contains(&e.entry_id)
+                        || only.contains(&format!("minecraft:{}", e.entry_id))
+                };
+                let (shared, own): (Vec<RegistryEntryData>, Vec<RegistryEntryData>) = registry
+                    .entries
+                    .iter()
+                    .map(|e| RegistryEntryData {
+                        entry_id: e.entry_id.clone(),
+                        data: e.data.clone(),
+                    })
+                    .partition(|e| !is_only(e));
+                let entries = shared.into_iter().chain(own).collect();
+                *registry = DynamicRegistry::new(key.clone(), entries);
+            }
+        }
+        let normalized = loader_only
+            .into_iter()
+            .map(|(id, only)| {
+                let id = if id.contains(':') {
+                    id
+                } else {
+                    format!("minecraft:{id}")
+                };
+                (id, only)
+            })
+            .collect();
+        *self
+            .loader_only
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = normalized;
+    }
+
+    /// Fork (milestone 111): the entries of a registry that only one loader's packs add.
+    #[must_use]
+    pub fn loader_only_entries(&self, registry_id: &str) -> HashSet<String> {
+        self.loader_only
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(registry_id)
+            .cloned()
+            .unwrap_or_default()
     }
 
     /// Merges custom datapack entries into the dynamic registries.
