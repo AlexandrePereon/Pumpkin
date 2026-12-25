@@ -513,6 +513,24 @@ impl BlockActionResult {
 /// Marks a block with no registered behaviour. Never handed out as a real index.
 const NO_BEHAVIOUR: u16 = u16::MAX;
 
+/// A hook run after a player placed a block, once the block's own `player_placed` ran (the
+/// world, the player, the position and the state placed).
+///
+/// Vanilla has no event there; mod loaders do (`NeoForge`'s `BlockEvent.EntityPlaceEvent`,
+/// posted after the item placed its block), and a mod mapped onto Pumpkin registers this hook
+/// for it.
+pub type PlacedHook = fn(&Arc<World>, &Player, BlockPos, BlockStateId);
+
+static PLACED_HOOKS: std::sync::RwLock<Vec<PlacedHook>> = std::sync::RwLock::new(Vec::new());
+
+/// Adds a [`PlacedHook`], run after the ones added before it.
+pub fn add_placed_hook(hook: PlacedHook) {
+    PLACED_HOOKS
+        .write()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .push(hook);
+}
+
 pub struct BlockRegistry {
     block_indices: [u16; pumpkin_data::BlockId::COUNT as usize],
     behaviours: Vec<Arc<dyn BlockBehaviour>>,
@@ -1247,6 +1265,13 @@ impl BlockRegistry {
                 direction,
                 player,
             });
+        }
+        let hooks = PLACED_HOOKS
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        for hook in hooks {
+            hook(world, player, *position, state_id);
         }
     }
 

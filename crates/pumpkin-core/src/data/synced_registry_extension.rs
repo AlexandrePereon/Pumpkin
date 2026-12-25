@@ -150,6 +150,18 @@ pub fn built_in_registries() -> impl Iterator<Item = &'static str> {
     BUILT_IN.get().into_iter().flatten().map(|(id, _)| id.as_str())
 }
 
+/// Whether some built-in registry of the dump has an entry of `namespace`: a mod whose content
+/// the dump holds, whatever its kind (a game rule only, as Ageing Spawners').
+#[must_use]
+pub fn built_in_has_namespace(namespace: &str) -> bool {
+    let prefix = format!("{namespace}:");
+    BUILT_IN
+        .get()
+        .into_iter()
+        .flatten()
+        .any(|(_, entries)| entries.iter().any(|e| e.starts_with(&prefix)))
+}
+
 /// An entry's raw id in one of the dump's built-in registries.
 #[must_use]
 pub fn built_in_id(registry: &str, entry: &str) -> Option<u16> {

@@ -84,6 +84,18 @@ impl LoadJSONConfiguration for BlockExtensionConfig {
     }
 }
 
+/// The Extractor dump `block_extension.json` names (`extractor_dump`), once loaded.
+static EXTRACTOR_DUMP: OnceLock<PathBuf> = OnceLock::new();
+
+/// The Extractor dump the server loaded its extension from, if any.
+///
+/// The directory of `blocks.json`, `registries.json`, `game_rules.json` and the rest: mods read
+/// their own data from it (the mods' game rules' defaults).
+#[must_use]
+pub fn extractor_dump() -> Option<&'static Path> {
+    EXTRACTOR_DUMP.get().map(PathBuf::as_path)
+}
+
 /// Loads `data/block_extension.json` and installs what it declares.
 ///
 /// Call once at startup, before any connection is accepted: the extension is
@@ -91,6 +103,9 @@ impl LoadJSONConfiguration for BlockExtensionConfig {
 /// about them.
 pub fn load_and_install() {
     let config = BlockExtensionConfig::load();
+    if let Some(dir) = &config.extractor_dump {
+        let _ = EXTRACTOR_DUMP.set(dir.clone());
+    }
 
     // Items come from the same dump; they do not depend on the blocks.
     if let Some(dir) = &config.extractor_dump {

@@ -1163,6 +1163,12 @@ impl TrialSpawner {
             return None;
         }
 
+        // The spawner hooks (`mob_spawner::add_spawn_hook`), before `finalizeSpawn` as for a mob
+        // spawner; a refused entity is not added.
+        if !super::mob_spawner::run_spawn_hooks(world, spawner_pos, &entity) {
+            return None;
+        }
+
         // TODO: load the spawn data entity NBT into the mob instead of the baby/slime-size special cases.
         if only_id {
             crate::entity::mob::spawn::finalize_spawn(

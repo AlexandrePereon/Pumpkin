@@ -15,6 +15,46 @@ use crate::{
 
 const DELAY_TAG: &str = "Delay";
 
+/// A hook run when a spawner block is about to finalize and add an entity it spawned.
+///
+/// It gets the world, the spawner's position (a mob spawner's or a trial spawner's) and the
+/// entity, not yet in the world, and returns whether the entity is added; a `false` is a failed
+/// add, as vanilla's `tryAddFreshEntityWithPassengers` refusing it (the spawner waits its delay
+/// again).
+///
+/// Vanilla's spawners have no event there; mod loaders do (`NeoForge`'s `FinalizeSpawnEvent`,
+/// posted with the spawner as its owner just before `Mob.finalizeSpawn`; a mixin on
+/// `BaseSpawner.serverTick`'s add), and a mod mapped onto Pumpkin registers this hook for it.
+pub type SpawnHook = fn(&Arc<World>, BlockPos, &Arc<dyn EntityBase>) -> bool;
+
+static SPAWN_HOOKS: std::sync::RwLock<Vec<SpawnHook>> = std::sync::RwLock::new(Vec::new());
+
+/// Adds a [`SpawnHook`], run after the ones added before it.
+pub fn add_spawn_hook(hook: SpawnHook) {
+    SPAWN_HOOKS
+        .write()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .push(hook);
+}
+
+/// Runs every [`SpawnHook`]: whether the entity is added (every hook runs, as event listeners
+/// do, even after one refused it).
+pub(crate) fn run_spawn_hooks(
+    world: &Arc<World>,
+    spawner: BlockPos,
+    entity: &Arc<dyn EntityBase>,
+) -> bool {
+    let hooks = SPAWN_HOOKS
+        .read()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clone();
+    let mut added = true;
+    for hook in hooks {
+        added &= hook(world, spawner, entity);
+    }
+    added
+}
+
 #[derive(Clone, Copy)]
 pub(crate) struct SpawnerParams {
     pub delay: i32,
@@ -133,6 +173,7 @@ fn is_near_player(world: &World, position: BlockPos, required_player_range: i32)
     })
 }
 
+#[expect(clippy::too_many_lines)]
 pub(crate) fn tick_spawner<F: FnOnce()>(
     world: &Arc<World>,
     position: BlockPos,
@@ -230,6 +271,13 @@ pub(crate) fn tick_spawner<F: FnOnce()>(
         if event.cancelled {
             cancelled_any = true;
             continue;
+        }
+
+        // The hooks run where mod loaders post their spawner event, before `finalizeSpawn`; a
+        // refused entity fails as a refused add does.
+        if !run_spawn_hooks(world, position, &entity) {
+            reset_spawner_delay(delay, params.min_delay, params.max_delay, on_reset);
+            return;
         }
 
         // TODO: support SpawnData NBT (`entity` tag, custom_spawn_rules, equipment).
