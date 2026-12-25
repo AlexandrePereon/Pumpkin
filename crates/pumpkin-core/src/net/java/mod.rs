@@ -477,7 +477,25 @@ impl JavaClient {
                 outcome.failed.push((pos, DeliveryFailure::Unencodable));
                 continue;
             };
-            if self.send_packet_now_data(chunk_data).await {
+            // NeoForge mode (fork): the chunk and its auxiliary light in one bundle.
+            let light = loader::neoforge_play::wants_auxiliary_light(self);
+            if light {
+                self.send_packet(&pumpkin_protocol::java::client::play::CBundleDelimiter)
+                    .await;
+            }
+            let sent = self.send_packet_now_data(chunk_data).await;
+            if light {
+                if sent {
+                    self.send_packet(&pumpkin_protocol::java::client::play::CCustomPayload::new(
+                        loader::neoforge_play::AUXILIARY_LIGHT,
+                        &loader::neoforge_play::auxiliary_light_payload(pos.x, pos.y),
+                    ))
+                    .await;
+                }
+                self.send_packet(&pumpkin_protocol::java::client::play::CBundleDelimiter)
+                    .await;
+            }
+            if sent {
                 outcome.sent.push(pos);
             } else {
                 outcome.failed.push((pos, DeliveryFailure::Deferred));
