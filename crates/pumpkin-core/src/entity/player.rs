@@ -1357,6 +1357,40 @@ impl Player {
     }
 
     /// Pairs tracked entities in chunks that were just queued for a player.
+    /// A mod block entity's client view is its update tag (vanilla's chunk packet carries
+    /// `getUpdateTag`), which may hold what its saved form does not (Waystones' waystone, by
+    /// value). The chunk packet carries the saved form: each live extension block entity of the
+    /// chunks just sent follows it with its update tag, as a block entity update.
+    fn send_extension_block_entities(
+        &self,
+        world: &crate::world::World,
+        chunks: &[pumpkin_util::math::vector2::Vector2<i32>],
+    ) {
+        let ClientPlatform::Java(client) = self.client.as_ref() else {
+            return;
+        };
+        for chunk in chunks {
+            let Some(live) = world.block_entities.get(chunk) else {
+                continue;
+            };
+            for (pos, block_entity) in live.iter() {
+                let Some(id) =
+                    crate::block::entities::extension::id_of(block_entity.resource_location())
+                else {
+                    continue;
+                };
+                if let Some(nbt) = block_entity.chunk_data_nbt() {
+                    let bytes = pumpkin_nbt::Nbt::from(nbt).write_unnamed();
+                    client.try_send_packet(&CBlockEntityData::new(
+                        *pos,
+                        VarInt(id as i32),
+                        bytes.as_ref().into(),
+                    ));
+                }
+            }
+        }
+    }
+
     fn pair_entities_in_chunks(
         &self,
         world: &crate::world::World,
@@ -3610,6 +3644,7 @@ impl Player {
                         },
                     );
                     self.pair_entities_in_chunks(&world, &sent);
+                    self.send_extension_block_entities(&world, &sent);
                 }
                 ClientPlatform::Bedrock(bedrock) => {
                     let current_epoch = self.chunk_send_epoch.load(Ordering::Relaxed);
