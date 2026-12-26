@@ -105,15 +105,7 @@ pub trait BlockEntity: Any + Send + Sync {
         self.write_nbt(nbt);
     }
     fn get_id(&self) -> u32 {
-        let location = self.resource_location();
-        // Only `minecraft` is stripped: `mymod:chest` is not the vanilla chest.
-        let name = location.strip_prefix("minecraft:").unwrap_or(location);
-        pumpkin_data::block_properties::BLOCK_ENTITY_TYPES
-            .iter()
-            .position(|block_entity_name| *block_entity_name == name)
-            .map(|id| id as u32)
-            .or_else(|| extension::id_of(location))
-            .unwrap_or(0)
+        type_id_of(self.resource_location())
     }
 
     /// Obtain NBT data for sending to the client in `ChunkData`
@@ -528,6 +520,21 @@ pub fn block_entity_from_nbt(nbt: &NbtCompound) -> Option<Arc<dyn BlockEntity>> 
         )),
         _ => extension::from_nbt(id, nbt, pos),
     }
+}
+
+/// The raw id of a block entity type, by its full name as saved.
+///
+/// Vanilla's by name (`minecraft:chest`), else an installed extension type's (`mymod:drawer`),
+/// else 0. Only `minecraft` is stripped: `mymod:chest` is not the vanilla chest.
+#[must_use]
+pub fn type_id_of(location: &str) -> u32 {
+    let name = location.strip_prefix("minecraft:").unwrap_or(location);
+    BLOCK_ENTITY_TYPES
+        .iter()
+        .position(|block_entity_name| *block_entity_name == name)
+        .map(|id| id as u32)
+        .or_else(|| extension::id_of(location))
+        .unwrap_or(0)
 }
 
 #[must_use]

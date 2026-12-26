@@ -191,13 +191,11 @@ pub fn write_chunk_data(
         write.write_u8(local_xz as u8)?;
         write.write_i16_be(pos.0.y as i16)?;
 
-        let id = nbt.get_string("id").map_or(0, |id_str| {
-            let name = id_str.split(':').next_back().unwrap_or(id_str);
-            pumpkin_data::block_properties::BLOCK_ENTITY_TYPES
-                .iter()
-                .position(|&n| n == name)
-                .unwrap_or(0)
-        });
+        // As a live block entity's `get_id`: a mod's type (`mymod:drawer`) has its
+        // installed id, not vanilla's type 0, and `mymod:chest` is not the chest.
+        let id = nbt
+            .get_string("id")
+            .map_or(0, crate::block::entities::type_id_of);
         write.write_var_int(&VarInt(id as i32))?;
 
         let mut client_nbt = nbt.clone();
