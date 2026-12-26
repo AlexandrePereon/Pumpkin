@@ -5477,6 +5477,7 @@ impl World {
 
         let entity_nbts = std::mem::take(&mut *data);
         let mut entities = Vec::new();
+        let _from_disk = crate::entity::hooks::LoadingFromDisk::enter();
         for entity_nbt in &entity_nbts {
             let Some(root) = load_entity_from_nbt(entity_nbt, Vector3::default(), self) else {
                 continue;
@@ -6229,6 +6230,10 @@ impl World {
     pub fn add_entity_silent(&self, entity: Arc<dyn EntityBase>) -> bool {
         let base_entity = entity.get_entity();
         if base_entity.removed.load(Ordering::Acquire) {
+            return false;
+        }
+        // Mod loaders' join event, before the entity is added.
+        if !crate::entity::hooks::run_entity_join(&entity) {
             return false;
         }
 

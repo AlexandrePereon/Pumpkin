@@ -4529,6 +4529,7 @@ impl LivingEntity {
 
         // Vanilla `actuallyHurt`: armor, absorption and health come before the hurt animation,
         // the sound and the knockback.
+        super::hooks::clear_damage_outcome();
         match caller.get_mob() {
             Some(mob) => mob.actually_hurt(caller, damage_type, source, cause, incoming),
             None => self.actually_hurt(caller, damage_type, source, cause, incoming),
@@ -4631,6 +4632,17 @@ impl LivingEntity {
             );
         }
 
+        // Mod loaders' post-damage event, at the end of the hit.
+        if super::hooks::has_damage_post_hooks() {
+            super::hooks::run_damage_post(&super::hooks::DamageContext {
+                victim: caller,
+                damage_type,
+                source,
+                cause,
+                original: incoming,
+            });
+        }
+
         true
     }
 
@@ -4652,6 +4664,17 @@ impl LivingEntity {
             &damage_type,
             caller,
             cause.or(source),
+        );
+        // Mod loaders' pre-damage event, before absorption.
+        let effective_amount = super::hooks::run_damage_pre(
+            &super::hooks::DamageContext {
+                victim: caller,
+                damage_type,
+                source,
+                cause,
+                original: damage,
+            },
+            effective_amount,
         );
         let damage_amount = effective_amount.max(0.0);
         let dmg_to_health = (damage_amount - self.absorption.load()).max(0.0);
@@ -4716,6 +4739,11 @@ impl LivingEntity {
                     .store(LAST_HURT_BY_PLAYER_MEMORY_TIME, Relaxed);
             }
         }
+
+        super::hooks::record_damage_outcome(super::hooks::DamageOutcome {
+            inflicted: damage_amount,
+            health: dmg_to_health,
+        });
 
         if dmg_to_health > 0.0 || absorbed_damage > 0.0 {
             let current_tick = world.get_world_age();

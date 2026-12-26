@@ -105,6 +105,18 @@ impl JavaClient {
                             let Ok(hand) = pumpkin_util::Hand::from_packet_id(packet_hand) else {
                                 return;
                             };
+                            // Mod loaders' entity interaction event: a cancellation ends the
+                            // interaction with its result.
+                            if crate::entity::hooks::run_entity_interact(
+                                player,
+                                &event.target,
+                                hand,
+                                interact.target_position,
+                            )
+                            .is_some()
+                            {
+                                return;
+                            }
                             let mut stack = player.inventory().get_stack_in_hand(hand);
                             let before = stack.clone();
                             let native_interaction =

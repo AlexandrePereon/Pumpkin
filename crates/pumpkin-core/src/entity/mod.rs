@@ -91,6 +91,7 @@ pub mod effect;
 pub mod experience_orb;
 pub mod extension;
 pub mod falling;
+pub mod hooks;
 pub mod hunger;
 pub mod interaction;
 pub mod item;
