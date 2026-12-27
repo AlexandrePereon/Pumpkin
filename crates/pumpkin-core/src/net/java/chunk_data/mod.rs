@@ -42,6 +42,36 @@ impl ClientPacket for CChunkData<'_> {
     }
 }
 
+/// [`CChunkData`] as a Forge client gets it (fork, milestone 116): the block entities' tags with
+/// Forge's `ForgeCaps` where Forge's would carry it (`loader::forge_play`).
+pub struct CForgeChunkData<'a>(pub &'a ChunkData);
+
+impl MultiVersionJavaPacket for CForgeChunkData<'_> {
+    fn to_id(version: JavaMinecraftVersion) -> i32 {
+        LEVEL_CHUNK_WITH_LIGHT.to_id(version)
+    }
+}
+
+impl ClientPacket for CForgeChunkData<'_> {
+    fn write_packet_data(
+        &self,
+        write: impl Write,
+        version: &JavaMinecraftVersion,
+    ) -> Result<(), WritingError> {
+        v1_18::write_chunk_data_for(self.0, write, version, true)
+    }
+}
+
+/// Writes `chunk`'s packet data for a client, Forge's ([`CForgeChunkData`]) or any other's.
+pub fn write_chunk_packet_data(
+    chunk: &ChunkData,
+    write: impl Write,
+    version: &JavaMinecraftVersion,
+    forge: bool,
+) -> Result<(), WritingError> {
+    v1_18::write_chunk_data_for(chunk, write, version, forge)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

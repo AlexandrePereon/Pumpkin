@@ -516,10 +516,13 @@ impl ChunkSender {
         output
     }
 
+    /// `forge` (fork, milestone 116): the chunks as a Forge client gets them
+    /// (`chunk_data::CForgeChunkData`), with a cache of their own.
     #[must_use]
     pub fn encode_batch_shared(
         batch: &PreparedBatch,
         cache: &dashmap::DashMap<Vector2<i32>, EncodedChunk>,
+        forge: bool,
     ) -> Vec<EncodedChunk> {
         batch
             .chunks
@@ -540,9 +543,13 @@ impl ChunkSender {
                 {
                     return None;
                 }
-                if CChunkData(chunk)
-                    .write_packet_data(&mut chunk_buf, &CURRENT_MC_VERSION)
-                    .is_err()
+                if crate::net::java::chunk_data::write_chunk_packet_data(
+                    chunk,
+                    &mut chunk_buf,
+                    &CURRENT_MC_VERSION,
+                    forge,
+                )
+                .is_err()
                 {
                     return None;
                 }
@@ -613,9 +620,8 @@ impl ChunkSender {
             let queued = match client {
                 ClientPlatform::Java(java_client) => {
                     // NeoForge mode (fork): the chunk and its auxiliary light in one bundle.
-                    let light = crate::net::java::loader::neoforge_play::wants_auxiliary_light(
-                        java_client,
-                    );
+                    let light =
+                        crate::net::java::loader::neoforge_play::wants_auxiliary_light(java_client);
                     if light {
                         java_client.try_send_packet(&CBundleDelimiter);
                     }

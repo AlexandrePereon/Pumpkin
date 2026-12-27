@@ -9,6 +9,7 @@
 pub mod client_loader;
 pub mod fabric;
 pub mod forge;
+pub mod forge_play;
 pub mod mod_protocol;
 pub mod neoforge;
 pub mod neoforge_play;

@@ -11,11 +11,22 @@ use pumpkin_world::chunk::palette::NetworkPalette;
 use std::io::Write;
 
 /// Serializes chunk data for Minecraft 1.18+ through 26.2+.
-#[expect(clippy::too_many_lines)]
 pub fn write_chunk_data(
+    chunk: &ChunkData,
+    write: impl Write,
+    version: &JavaMinecraftVersion,
+) -> Result<(), WritingError> {
+    write_chunk_data_for(chunk, write, version, false)
+}
+
+/// [`write_chunk_data`]; for a Forge client (`forge`, fork: milestone 116) the block entities'
+/// tags carry Forge's `ForgeCaps` where Forge's would (`loader::forge_play`).
+#[expect(clippy::too_many_lines)]
+pub fn write_chunk_data_for(
     chunk: &ChunkData,
     mut write: impl Write,
     version: &JavaMinecraftVersion,
+    forge: bool,
 ) -> Result<(), WritingError> {
     write.write_i32_be(chunk.x)?;
     write.write_i32_be(chunk.z)?;
@@ -207,6 +218,13 @@ pub fn write_chunk_data(
         client_nbt.child_tags.remove("LootTableSeed");
         client_nbt.child_tags.remove("PumpkinCustomData");
         client_nbt.child_tags.remove("BukkitValues");
+        if forge
+            && let Some(forge_nbt) = nbt.get_string("id").and_then(|kind| {
+                crate::net::java::loader::forge_play::with_capabilities(kind, &client_nbt)
+            })
+        {
+            client_nbt = forge_nbt;
+        }
         write_compound_nbt(&mut write, &client_nbt, *version)?;
     }
 

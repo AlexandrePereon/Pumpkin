@@ -46,7 +46,13 @@ impl JavaClient {
                             .plugin_manager
                             .fire_blocking(&server_arc, interact_event);
                         if interact_event.cancelled {
-                            self.sync_block_state_to_client(&world, position);
+                            // Fork (milestone 116): a Forge client is answered as Forge's
+                            // `ServerPlayerGameMode.handleBlockBreakAction` answers a cancelled
+                            // `LeftClickBlock`: it returns at once, resending nothing (Fabric
+                            // API's `AttackBlockCallback` resends the block and its block entity).
+                            if !self.forge {
+                                self.sync_block_state_to_client(&world, position);
+                            }
                             self.update_sequence(player_action.sequence.0);
                             return;
                         }

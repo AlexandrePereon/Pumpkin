@@ -170,6 +170,9 @@ pub struct JavaClient {
     /// What a `NeoForge`-mode connection negotiated, for the play phase's `NeoForge` payloads
     /// (fork: [`loader::neoforge_play`]); `None` on a Fabric-mode server.
     pub neoforge: Option<Arc<loader::neoforge_play::PlayConnection>>,
+    /// Whether the connection ran Forge's handshake, for Forge's play data (fork, milestone
+    /// 116: [`loader::forge_play`]).
+    pub forge: bool,
     /// The task of the player's last chat command or message: the next one
     /// waits for it, so they run in the order they were sent (vanilla's
     /// `chatMessageChain`).
@@ -188,6 +191,7 @@ impl JavaClient {
         let neoforge = pending
             .neoforge_mode()
             .map(|_| Arc::new(pending.neoforge.play()));
+        let forge = pending.forge_mode().is_some();
 
         Self {
             id: pending.id,
@@ -224,6 +228,7 @@ impl JavaClient {
             suspend_flushing: Arc::new(AtomicBool::new(false)),
             chat_chain: std::sync::Mutex::new(None),
             neoforge,
+            forge,
         }
     }
 
@@ -432,6 +437,7 @@ impl JavaClient {
             .collect();
 
         let (tx, rx) = oneshot::channel();
+        let forge = self.forge;
         server.compute_pool.spawn(move || {
             let mut serialized = Vec::with_capacity(valid_chunks.len());
             for chunk in valid_chunks {
@@ -443,9 +449,12 @@ impl JavaClient {
                     serialized.push((pos, None));
                     continue;
                 }
-                if let Err(err) =
-                    CChunkData(&chunk).write_packet_data(&mut buf, &CURRENT_MC_VERSION)
-                {
+                if let Err(err) = chunk_data::write_chunk_packet_data(
+                    &chunk,
+                    &mut buf,
+                    &CURRENT_MC_VERSION,
+                    forge,
+                ) {
                     error!("Failed to write chunk data: {err:?}");
                     serialized.push((pos, None));
                     continue;

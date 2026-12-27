@@ -370,6 +370,9 @@ pub struct World {
     /// Persistent custom data for block entities at specific positions
     pub custom_block_entity_data: DashMap<BlockPos, NbtCompound>,
     pub(crate) encoded_chunk_cache: DashMap<Vector2<i32>, crate::net::chunk_sender::EncodedChunk>,
+    /// Fork (milestone 116): the chunks encoded for Forge clients (`ForgeCaps` in block entity tags).
+    pub(crate) encoded_forge_chunk_cache:
+        DashMap<Vector2<i32>, crate::net::chunk_sender::EncodedChunk>,
     /// Entity tracker responsible for tracking entity visibility and sending delta/status packets to watchers.
     pub entity_tracker: entity_tracker::EntityTracker,
 }
@@ -582,6 +585,7 @@ impl World {
             custom_data: std::sync::Mutex::new(custom_data),
             custom_block_entity_data: DashMap::new(),
             encoded_chunk_cache: DashMap::new(),
+            encoded_forge_chunk_cache: DashMap::new(),
             entity_tracker: entity_tracker::EntityTracker::new(),
         }
     }
@@ -2073,6 +2077,7 @@ impl World {
             player.tick(server);
         });
         self.encoded_chunk_cache.clear();
+        self.encoded_forge_chunk_cache.clear();
         // Vanilla `ServerPlayer.pushEntities`: one player after another, not while frozen
         if server.tick_rate_manager.runs_normally() {
             for player in players.iter() {
@@ -2455,14 +2460,11 @@ impl World {
                 if let Some(block_entity) = self.get_block_entity(&block_pos)
                     && let Some(nbt) = block_entity.chunk_data_nbt()
                 {
-                    let bytes = pumpkin_nbt::Nbt::from(nbt).write_unnamed();
-                    self.broadcast_to_chunk(
+                    self.broadcast_block_entity_data(
                         chunk_pos,
-                        &CBlockEntityData::new(
-                            block_pos,
-                            VarInt(block_entity.get_id() as i32),
-                            bytes.as_ref().into(),
-                        ),
+                        block_pos,
+                        block_entity.as_ref(),
+                        nbt,
                     );
                 }
                 if let Some(data) = self.bedrock_block_entity_data(block_state_id, block_pos) {
@@ -2527,14 +2529,11 @@ impl World {
                     if let Some(block_entity) = self.get_block_entity(block_pos)
                         && let Some(nbt) = block_entity.chunk_data_nbt()
                     {
-                        let bytes = pumpkin_nbt::Nbt::from(nbt).write_unnamed();
-                        self.broadcast_to_chunk(
+                        self.broadcast_block_entity_data(
                             chunk_pos,
-                            &CBlockEntityData::new(
-                                *block_pos,
-                                VarInt(block_entity.get_id() as i32),
-                                bytes.as_ref().into(),
-                            ),
+                            *block_pos,
+                            block_entity.as_ref(),
+                            nbt,
                         );
                     }
                 }
@@ -8096,14 +8095,11 @@ impl World {
         );
 
         if let Some(nbt) = &block_entity_nbt {
-            let bytes = pumpkin_nbt::Nbt::from(nbt.clone()).write_unnamed();
-            self.broadcast_to_chunk(
+            self.broadcast_block_entity_data(
                 chunk_pos,
-                &CBlockEntityData::new(
-                    block_entity.get_position(),
-                    VarInt(block_entity.get_id() as i32),
-                    bytes.as_ref().into(),
-                ),
+                block_pos,
+                block_entity.as_ref(),
+                nbt.clone(),
             );
         }
 
@@ -8159,7 +8155,9 @@ impl World {
             if removed {
                 self.block_entities
                     .remove_if(&chunk_pos, |_, entities| entities.is_empty());
-                *taken.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = entity;
+                *taken
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner) = entity;
             }
             removed
         };
@@ -8252,14 +8250,11 @@ impl World {
         let block_entity_nbt = block_entity.chunk_data_nbt();
 
         if let Some(nbt) = &block_entity_nbt {
-            let bytes = pumpkin_nbt::Nbt::from(nbt.clone()).write_unnamed();
-            self.broadcast_to_chunk(
+            self.broadcast_block_entity_data(
                 chunk_pos,
-                &CBlockEntityData::new(
-                    block_entity.get_position(),
-                    VarInt(block_entity.get_id() as i32),
-                    bytes.as_ref().into(),
-                ),
+                block_pos,
+                block_entity.as_ref(),
+                nbt.clone(),
             );
         }
 
@@ -8682,6 +8677,42 @@ impl World {
         }
 
         None
+    }
+
+    /// Fork (milestone 116): a block entity's data packet to the players watching its chunk; a
+    /// Forge client gets Forge's `ForgeCaps` in the tag when the block entity has capabilities
+    /// (`loader::forge_play`).
+    pub fn broadcast_block_entity_data(
+        &self,
+        chunk_pos: Vector2<i32>,
+        block_pos: BlockPos,
+        block_entity: &dyn BlockEntity,
+        nbt: NbtCompound,
+    ) {
+        let kind = VarInt(block_entity.get_id() as i32);
+        let forge_nbt = crate::net::java::loader::forge_play::with_capabilities(
+            block_entity.resource_location(),
+            &nbt,
+        );
+        let bytes = pumpkin_nbt::Nbt::from(nbt).write_unnamed();
+        let packet = CBlockEntityData::new(block_pos, kind, bytes.as_ref().into());
+        let Some(forge_nbt) = forge_nbt else {
+            self.broadcast_to_chunk(chunk_pos, &packet);
+            return;
+        };
+        let forge_bytes = pumpkin_nbt::Nbt::from(forge_nbt).write_unnamed();
+        let forge_packet = CBlockEntityData::new(block_pos, kind, forge_bytes.as_ref().into());
+        let players = self.players.load();
+        let (forge, others): (Vec<_>, Vec<_>) = players
+            .iter()
+            .filter(|p| {
+                p.watched_section
+                    .load()
+                    .is_within_distance(chunk_pos.x, chunk_pos.y)
+            })
+            .partition(|p| crate::net::java::loader::forge_play::is_forge_player(p));
+        Self::broadcast_java_players(&packet, others.into_iter());
+        Self::broadcast_java_players(&forge_packet, forge.into_iter());
     }
 
     /// Broadcasts a packet to all players who currently have the target chunk loaded.

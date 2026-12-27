@@ -1380,6 +1380,11 @@ impl Player {
                     continue;
                 };
                 if let Some(nbt) = block_entity.chunk_data_nbt() {
+                    let nbt = crate::net::java::loader::forge_play::tag_for(
+                        client,
+                        block_entity.resource_location(),
+                        nbt,
+                    );
                     let bytes = pumpkin_nbt::Nbt::from(nbt).write_unnamed();
                     client.try_send_packet(&CBlockEntityData::new(
                         *pos,
@@ -3297,6 +3302,11 @@ impl Player {
             if let Some(block_entity) = world.get_block_entity(&pos)
                 && let Some(nbt) = block_entity.chunk_data_nbt()
             {
+                let nbt = crate::net::java::loader::forge_play::tag_for(
+                    client,
+                    block_entity.resource_location(),
+                    nbt,
+                );
                 let bytes = pumpkin_nbt::Nbt::from(nbt).write_unnamed();
                 client.try_send_packet(&CBlockEntityData::new(
                     pos,
@@ -3623,7 +3633,7 @@ impl Player {
 
         if let Some(batch) = prepared_batch {
             match self.client.as_ref() {
-                ClientPlatform::Java(_) => {
+                ClientPlatform::Java(java_client) => {
                     let mut batch = batch;
                     let cancelled = match world.server.upgrade() {
                         Some(server) if server.plugin_manager.has_handlers::<ChunkSend>() => {
@@ -3631,9 +3641,17 @@ impl Player {
                         }
                         _ => Vec::new(),
                     };
+                    // Fork (milestone 116): a Forge client's chunks carry Forge's `ForgeCaps`.
+                    let forge = java_client.forge
+                        && crate::net::java::loader::forge_play::capabilities_attached();
                     let encoded = crate::net::ChunkSender::encode_batch_shared(
                         &batch,
-                        &world.encoded_chunk_cache,
+                        if forge {
+                            &world.encoded_forge_chunk_cache
+                        } else {
+                            &world.encoded_chunk_cache
+                        },
+                        forge,
                     );
                     let current_epoch = self.chunk_send_epoch.load(Ordering::Relaxed);
                     let sent = self.chunk_sender.try_lock().map_or_else(
@@ -7545,10 +7563,8 @@ impl Player {
         bedrock_packet: &CContainerOpen,
     ) {
         match &screen_handler.get_behaviour().java_open_payload {
-            Some((channel, data)) => self.try_enqueue_packet_editioned(
-                &CCustomPayload::new(channel, data),
-                bedrock_packet,
-            ),
+            Some((channel, data)) => self
+                .try_enqueue_packet_editioned(&CCustomPayload::new(channel, data), bedrock_packet),
             None => self.try_enqueue_packet_editioned(java_packet, bedrock_packet),
         }
     }
