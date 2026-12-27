@@ -81,9 +81,11 @@ impl PendingConnection {
                 crate::net::java::loader::client_loader::ClientLoader::Forge,
             )
         } else {
-            neoforge.and(crate::data::datapack::tag_extension_loader::loader_tags_body(
-                crate::net::java::loader::client_loader::ClientLoader::NeoForge,
-            ))
+            neoforge.and(
+                crate::data::datapack::tag_extension_loader::loader_tags_body(
+                    crate::net::java::loader::client_loader::ClientLoader::NeoForge,
+                ),
+            )
         };
         match view {
             Some(body) => {

@@ -36,10 +36,7 @@ impl PendingConnection {
             if let Err(reason) =
                 crate::net::java::loader::client_loader::forge_admission(&self.server_address)
             {
-                tracing::info!(
-                    "Disconnecting connection attempt {}: {reason}",
-                    self.id
-                );
+                tracing::info!("Disconnecting connection attempt {}: {reason}", self.id);
                 self.close();
                 return;
             }

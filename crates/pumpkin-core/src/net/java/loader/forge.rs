@@ -35,7 +35,10 @@
 //! config files), written from `scripts/mods.lock.json` by `scripts/lock.py forge-server
 //! <set>`. Forge's own channels, registries and entries below are Forge's constants
 //! (LGPL-2.1).
-#![expect(clippy::doc_markdown, reason = "Forge's class names are names, not code")]
+#![expect(
+    clippy::doc_markdown,
+    reason = "Forge's class names are names, not code"
+)]
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -183,9 +186,10 @@ pub struct ModEntry {
     pub version: String,
 }
 
-/// One channel (`NetworkInstance`): its network version and whether a client without it is
-/// accepted (`clientAcceptedVersions.accepts(MISSING)`; Forge's `optionalServer()` accepts
-/// vanilla clients and missing channels together).
+/// One channel (`NetworkInstance`): its network version, and whether a client may lack it.
+///
+/// That is `clientAcceptedVersions.accepts(MISSING)`; Forge's `optionalServer()` accepts
+/// vanilla clients and missing channels together.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 pub struct Channel {
     pub id: String,
@@ -350,8 +354,7 @@ impl Server {
     #[must_use]
     pub fn validate(&self, incoming: &[(String, i32)]) -> Option<Mismatch> {
         let mut mismatch = Mismatch::default();
-        for channel in java_hash_order(self.channels.iter().collect(), |c| identifier_hash(&c.id))
-        {
+        for channel in java_hash_order(self.channels.iter().collect(), |c| identifier_hash(&c.id)) {
             match incoming.iter().find(|(id, _)| *id == channel.id) {
                 None if !channel.accepts_missing => mismatch.missing.push(channel.id.clone()),
                 Some((_, version)) if *version != channel.version => mismatch.mismatched.push((
@@ -423,7 +426,7 @@ pub struct Mismatch {
 
 /// fastutil's `HashCommon.mix`.
 const fn fastutil_mix(x: i32) -> i32 {
-    let h = x.wrapping_mul(0x9E37_79B9_u32.cast_signed());
+    let h = x.wrapping_mul(0x9E37_79B9u32.cast_signed());
     h ^ (h.cast_unsigned() >> 16).cast_signed()
 }
 
@@ -444,7 +447,7 @@ pub fn fastutil_open_hash_order(hashes: &[i32], expected: usize) -> Vec<usize> {
             .next_power_of_two()
             .max(2)
     }
-    fn place(table: &mut [Option<usize>], hashes: &[i32], key: usize) {
+    const fn place(table: &mut [Option<usize>], hashes: &[i32], key: usize) {
         let mask = table.len() - 1;
         let mut pos = fastutil_mix(hashes[key]).cast_unsigned() as usize & mask;
         while table[pos].is_some() {
@@ -782,10 +785,7 @@ mod tests {
         assert_eq!(host_marker("127.0.0.1\0FORGE1"), Some(1));
         assert_eq!(host_marker("127.0.0.1\0FORGEx"), Some(-1));
         // BungeeCord's forwarded address: host, ip, uuid, properties.
-        assert_eq!(
-            host_marker("example.org\0198.51.100.7\0abcdef\0[]"),
-            None
-        );
+        assert_eq!(host_marker("example.org\x00198.51.100.7\0abcdef\0[]"), None);
     }
 
     #[test]
@@ -807,7 +807,12 @@ mod tests {
         assert!(found.mismatched.is_empty());
         let other: Vec<(String, i32)> = same
             .iter()
-            .map(|(id, v)| (id.clone(), if id.starts_with("forge:") { *v } else { v + 1 }))
+            .map(|(id, v)| {
+                (
+                    id.clone(),
+                    if id.starts_with("forge:") { *v } else { v + 1 },
+                )
+            })
             .collect();
         assert_eq!(s.validate(&other).unwrap().mismatched.len(), 3);
         assert!(!s.accepts_vanilla());
@@ -818,7 +823,10 @@ mod tests {
         let mut ack = Vec::new();
         ack.write_var_int(&VarInt(ACKNOWLEDGE)).unwrap();
         ack.write_var_int(&VarInt(7)).unwrap();
-        assert_eq!(read_client_message(&ack).unwrap(), ClientMessage::Acknowledge(7));
+        assert_eq!(
+            read_client_message(&ack).unwrap(),
+            ClientMessage::Acknowledge(7)
+        );
         let s = reference();
         let body = channel_versions_payload(&s.channel_versions()).unwrap();
         let ClientMessage::ChannelVersions(read) = read_client_message(&body).unwrap() else {

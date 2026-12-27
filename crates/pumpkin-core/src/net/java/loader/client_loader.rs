@@ -183,11 +183,12 @@ fn from_brand(brand: Option<&str>) -> ClientLoader {
     }
 }
 
-/// Forge's check at the handshake (`ServerLifecycleHooks.handleServerLogin`), for a login on
-/// a server serving Forge: `Err` with the reason when the connection is refused there. A
-/// marked client of another network version is refused; an unmarked one only on a server
-/// serving Forge alone, when a channel does not accept vanilla clients (on a server serving
-/// other loaders too, it is theirs).
+/// Forge's check at the handshake (`ServerLifecycleHooks.handleServerLogin`).
+///
+/// For a login on a server serving Forge: `Err` with the reason when the connection is
+/// refused there. A marked client of another network version is refused; an unmarked one
+/// only on a server serving Forge alone, when a channel does not accept vanilla clients (on a
+/// server serving other loaders too, it is theirs).
 pub fn forge_admission(host: &str) -> Result<(), String> {
     let Some(forge) = super::forge::active().filter(|_| serves_forge()) else {
         return Ok(());
@@ -211,27 +212,12 @@ mod tests {
 
     #[test]
     fn brands() {
-        assert_eq!(
-            from_brand(Some("neoforge")),
-            ClientLoader::NeoForge
-        );
-        assert_eq!(
-            from_brand(Some("fabric")),
-            ClientLoader::Fabric
-        );
-        assert_eq!(
-            from_brand(Some("vanilla")),
-            ClientLoader::Fabric
-        );
-        assert_eq!(
-            from_brand(Some("quilt,fabric")),
-            ClientLoader::Fabric
-        );
+        assert_eq!(from_brand(Some("neoforge")), ClientLoader::NeoForge);
+        assert_eq!(from_brand(Some("fabric")), ClientLoader::Fabric);
+        assert_eq!(from_brand(Some("vanilla")), ClientLoader::Fabric);
+        assert_eq!(from_brand(Some("quilt,fabric")), ClientLoader::Fabric);
         assert_eq!(from_brand(None), ClientLoader::Fabric);
         // A forged-looking brand is not NeoForge's.
-        assert_eq!(
-            from_brand(Some("neoforge,fabric")),
-            ClientLoader::Fabric
-        );
+        assert_eq!(from_brand(Some("neoforge,fabric")), ClientLoader::Fabric);
     }
 }

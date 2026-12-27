@@ -16,7 +16,10 @@
 //!
 //! A client without the marker (a vanilla client, on a server serving Forge alone whose
 //! channels all accept one) gets vanilla's part only, from step 4's known packs.
-#![expect(clippy::doc_markdown, reason = "Forge's class names are names, not code")]
+#![expect(
+    clippy::doc_markdown,
+    reason = "Forge's class names are names, not code"
+)]
 #[allow(clippy::wildcard_imports)]
 use super::*;
 
@@ -60,7 +63,10 @@ pub struct ForgeConnection {
 }
 
 impl PendingConnection {
-    async fn send_forge_message(&mut self, body: Result<Vec<u8>, pumpkin_protocol::ser::WritingError>) {
+    async fn send_forge_message(
+        &mut self,
+        body: Result<Vec<u8>, pumpkin_protocol::ser::WritingError>,
+    ) {
         match body {
             Ok(body) => {
                 self.send_packet_now(&CPluginMessage::new(forge::HANDSHAKE, &body))
@@ -138,10 +144,8 @@ impl PendingConnection {
                     mods.iter().map(|m| &m.id).collect::<Vec<_>>()
                 );
                 self.forge.client_mods = mods;
-                self.send_forge_message(forge::channel_versions_payload(
-                    &forge.channel_versions(),
-                ))
-                .await;
+                self.send_forge_message(forge::channel_versions_payload(&forge.channel_versions()))
+                    .await;
                 self.forge.step = ForgeStep::ChannelVersions;
             }
             (ForgeStep::ChannelVersions, ClientMessage::ChannelVersions(channels)) => {
@@ -170,19 +174,16 @@ impl PendingConnection {
                     ));
                     return;
                 }
-                match self.forge.pending.pop_front() {
-                    Some((registry, entries)) => {
-                        let token = self.next_forge_token();
-                        let aliases = crate::net::java::loader::neoforge::frozen_aliases(&registry);
-                        self.send_forge_message(forge::registry_data_payload(
-                            token, &registry, &entries, &aliases,
-                        ))
-                        .await;
-                    }
-                    None => {
-                        self.send_forge_config_files(forge).await;
-                        self.send_forge_known_packs(server).await;
-                    }
+                if let Some((registry, entries)) = self.forge.pending.pop_front() {
+                    let token = self.next_forge_token();
+                    let aliases = crate::net::java::loader::neoforge::frozen_aliases(&registry);
+                    self.send_forge_message(forge::registry_data_payload(
+                        token, &registry, &entries, &aliases,
+                    ))
+                    .await;
+                } else {
+                    self.send_forge_config_files(forge).await;
+                    self.send_forge_known_packs(server).await;
                 }
             }
             (_, ClientMessage::Acknowledge(token)) => {

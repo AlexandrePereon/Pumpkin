@@ -339,10 +339,11 @@ fn replace_convention_tags(raw: &mut RawTags) {
 type LoaderViews = std::sync::Mutex<HashMap<ClientLoader, &'static [u8]>>;
 static LOADER_TAGS: std::sync::OnceLock<LoaderViews> = std::sync::OnceLock::new();
 
-/// The body of `UpdateTags` for `loader`'s clients on a server serving several loaders
-/// (fork, milestones 111 and 115: NeoForge's and Forge's) and for Forge's on a server
-/// serving Forge alone; `None` otherwise, and for Fabric's clients, who are sent the
-/// installed tags.
+/// The body of `UpdateTags` for `loader`'s clients, when they have their own view.
+///
+/// Fork, milestones 111 and 115: `NeoForge`'s and Forge's on a server serving several
+/// loaders, and Forge's on a server serving Forge alone; `None` otherwise, and for Fabric's
+/// clients, who are sent the installed tags.
 #[must_use]
 pub fn loader_tags_body(loader: ClientLoader) -> Option<&'static [u8]> {
     LOADER_TAGS
