@@ -22,6 +22,8 @@ use pumpkin_data::item::Item;
 use pumpkin_data::tag::{RegistryKey, get_latest_map, get_tag_includes};
 use pumpkin_data::tag_extension::{self, ExtensionTag, OtherRegistryTags};
 use serde::Deserialize;
+
+use crate::net::java::loader::client_loader::ClientLoader;
 use tracing::{info, warn};
 
 /// The registries whose tags are read, by their folder names under `tags/`.
@@ -239,10 +241,14 @@ fn load_recursive(
 pub fn install_from_packs(world_path: &Path, enabled_packs: &[String], ids: DynamicIds<'_>) {
     use crate::net::java::loader::client_loader;
     let datapacks = world_path.join("datapacks");
-    // Fork (milestone 111): every pack's tags (NeoForge's view on a server serving both
-    // loaders), and those of the packs every client is told about (the server's own).
-    let mut raw = RawTags::default();
+    // Fork (milestone 111): the tags of the packs every client is told about (the server's
+    // own on a server serving Fabric), and per loader with packs of its own (NeoForge's,
+    // Forge's: milestone 115) the shared packs' and its own.
     let mut shared = RawTags::default();
+    let mut neoforge = RawTags::default();
+    let mut forge = RawTags::default();
+    let serves_neoforge = client_loader::serves_neoforge();
+    let serves_forge = client_loader::serves_forge();
     for pack in enabled_packs {
         let name = pack
             .strip_prefix("file/")
@@ -261,38 +267,62 @@ pub fn install_from_packs(world_path: &Path, enabled_packs: &[String], ids: Dyna
         };
         let mut namespaces: Vec<_> = namespaces.flatten().map(|e| e.path()).collect();
         namespaces.sort();
-        let everyone = client_loader::pack_loader(name).is_none();
+        let owner = client_loader::pack_loader(name);
         for namespace in namespaces {
             let tags = namespace.join("tags");
             if let Some(name) = namespace.file_name().and_then(|n| n.to_str())
                 && tags.is_dir()
             {
-                load_tags_from_dir(name, &tags, &mut raw);
-                if everyone {
+                if owner.is_none() {
                     load_tags_from_dir(name, &tags, &mut shared);
                 }
-            }
-        }
-    }
-    if client_loader::serves_neoforge() {
-        // Fork, NeoForge (milestone 103): Pumpkin's compiled `c:` tags are Fabric's
-        // convention tags; a NeoForge server's come from the packs alone (NeoForge's own).
-        replace_convention_tags(&mut raw);
-    }
-    if client_loader::detects() {
-        // Both loaders (milestone 111): the server and Fabric's clients keep the shared
-        // packs' tags over the compiled ones; NeoForge's clients are sent their own view.
-        match view_body(&raw, ids) {
-            Ok(body) => {
-                if NEOFORGE_TAGS.set(body).is_err() {
-                    warn!("NeoForge's tag view was already built");
+                if serves_neoforge && owner.is_none_or(|l| l == ClientLoader::NeoForge) {
+                    load_tags_from_dir(name, &tags, &mut neoforge);
+                }
+                if serves_forge && owner.is_none_or(|l| l == ClientLoader::Forge) {
+                    load_tags_from_dir(name, &tags, &mut forge);
                 }
             }
-            Err(error) => warn!("Could not write NeoForge's tag view: {error}"),
         }
-        install(&shared, ids);
+    }
+    // Fork, NeoForge (milestone 103) and Forge (115): Pumpkin's compiled `c:` tags are
+    // Fabric's convention tags; a NeoForge or Forge server's come from the packs alone (the
+    // loader's own).
+    replace_convention_tags(&mut neoforge);
+    replace_convention_tags(&mut forge);
+    if client_loader::detects() {
+        // Several loaders (milestone 111): the server and Fabric's clients keep the shared
+        // packs' tags over the compiled ones; NeoForge's and Forge's clients are sent their
+        // own view.
+        for (served, loader, raw) in [
+            (client_loader::serves_neoforge(), ClientLoader::NeoForge, &neoforge),
+            (client_loader::serves_forge(), ClientLoader::Forge, &forge),
+        ] {
+            if !served {
+                continue;
+            }
+            match view_body(raw, ids) {
+                Ok(body) => {
+                    let views = LOADER_TAGS.get_or_init(Default::default);
+                    views
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .insert(loader, body.leak());
+                }
+                Err(error) => warn!("Could not write {}'s tag view: {error}", loader.name()),
+            }
+        }
+        if client_loader::serves_fabric() {
+            install(&shared, ids);
+        } else if client_loader::serves_neoforge() {
+            install(&neoforge, ids);
+        } else {
+            install(&forge, ids);
+        }
     } else if client_loader::only_neoforge() {
-        install(&raw, ids);
+        install(&neoforge, ids);
+    } else if client_loader::only_forge() {
+        install(&forge, ids);
     } else {
         install(&shared, ids);
     }
@@ -314,15 +344,21 @@ fn replace_convention_tags(raw: &mut RawTags) {
     raw.replaced.extend(convention);
 }
 
-/// `NeoForge`'s clients' tags on a server serving both loaders, as `UpdateTags`' body.
-static NEOFORGE_TAGS: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
+/// Each loader's clients' tags on a server serving several loaders, as `UpdateTags`' body.
+type LoaderViews = std::sync::Mutex<HashMap<ClientLoader, &'static [u8]>>;
+static LOADER_TAGS: std::sync::OnceLock<LoaderViews> = std::sync::OnceLock::new();
 
-/// The body of `UpdateTags` for `NeoForge`'s clients on a server serving both loaders
-/// (fork, milestone 111); `None` on a server serving one loader, whose clients are sent
-/// the installed tags.
+/// The body of `UpdateTags` for `loader`'s clients on a server serving several loaders
+/// (fork, milestones 111 and 115: NeoForge's and Forge's); `None` on a server serving one
+/// loader, and for Fabric's clients, who are sent the installed tags.
 #[must_use]
-pub fn neoforge_tags_body() -> Option<&'static [u8]> {
-    NEOFORGE_TAGS.get().map(Vec::as_slice)
+pub fn loader_tags_body(loader: ClientLoader) -> Option<&'static [u8]> {
+    LOADER_TAGS
+        .get()?
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .get(&loader)
+        .copied()
 }
 
 /// The tags `raw` resolves to, written as `UpdateTags`' body as

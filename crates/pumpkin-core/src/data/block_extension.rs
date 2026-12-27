@@ -44,14 +44,19 @@ pub struct BlockExtensionConfig {
     /// Hand-written blocks copying a vanilla block. Ignored when a dump is set.
     pub blocks: Vec<HandWrittenBlock>,
     /// The mod loader whose handshake this server speaks (fork, milestone 103): `fabric`
-    /// (the default) or `neoforge`. One loader per server; `loaders` takes precedence.
+    /// (the default), `neoforge` or `forge`. One loader per server; `loaders` takes
+    /// precedence.
     pub loader: Option<String>,
     /// The loaders this server serves (fork, milestone 111): `["fabric", "neoforge"]`
-    /// detects each connection's loader and answers it in its own handshake.
+    /// detects each connection's loader and answers it in its own handshake (115: `forge`
+    /// too).
     pub loaders: Vec<String>,
     /// For `neoforge`: the set's `NeoForge` file (`scripts/lock.py neoforge-server <set>`),
     /// relative to the server's working directory.
     pub neoforge: Option<PathBuf>,
+    /// For `forge` (milestone 115): the set's Forge file (`scripts/lock.py forge-server
+    /// <set>`), relative to the server's working directory.
+    pub forge: Option<PathBuf>,
     /// World packs only one loader's clients are told about, by folder name (milestone
     /// 111: `{"neoforge": ["neoforge"]}`, `NeoForge`'s own pack on a server serving both).
     pub loader_packs: BTreeMap<String, Vec<String>>,
@@ -166,7 +171,8 @@ pub fn load_and_install() {
 }
 
 /// The loaders `block_extension.json` names (`loaders`, else `loader`, else Fabric), with
-/// `NeoForge`'s server data when it is one of them (fork, milestones 103 and 111).
+/// `NeoForge`'s and Forge's server data when they are among them (fork, milestones 103, 111
+/// and 115).
 fn install_loaders(config: &BlockExtensionConfig) {
     use crate::net::java::loader::client_loader::{self, ClientLoader};
     let names: Vec<&str> = if config.loaders.is_empty() {
@@ -176,6 +182,7 @@ fn install_loaders(config: &BlockExtensionConfig) {
     };
     let mut fabric = false;
     let mut neoforge = false;
+    let mut forge = false;
     for name in names {
         match name {
             "fabric" => fabric = true,
@@ -192,6 +199,17 @@ fn install_loaders(config: &BlockExtensionConfig) {
                     );
                 }
             }
+            "forge" => {
+                if let Some(file) = &config.forge {
+                    crate::net::java::loader::forge::install(
+                        file,
+                        config.extractor_dump.as_deref(),
+                    );
+                    forge = crate::net::java::loader::forge::active().is_some();
+                } else {
+                    warn!("block_extension.json: loader forge needs a `forge` file; not served");
+                }
+            }
             other => warn!("block_extension.json: unknown loader {other}"),
         }
     }
@@ -200,6 +218,7 @@ fn install_loaders(config: &BlockExtensionConfig) {
         let loader = match loader.as_str() {
             "fabric" => ClientLoader::Fabric,
             "neoforge" => ClientLoader::NeoForge,
+            "forge" => ClientLoader::Forge,
             other => {
                 warn!("block_extension.json: loader_packs names an unknown loader {other}");
                 continue;
@@ -207,9 +226,20 @@ fn install_loaders(config: &BlockExtensionConfig) {
         };
         packs.extend(names.iter().map(|pack| (pack.clone(), loader)));
     }
-    client_loader::set_served(fabric, neoforge, packs);
+    client_loader::set_served(fabric, neoforge, forge, packs);
     if client_loader::detects() {
-        info!("Serving Fabric and NeoForge clients: each connection's loader is detected");
+        let served: Vec<&str> = [
+            (client_loader::serves_fabric(), "Fabric"),
+            (client_loader::serves_neoforge(), "NeoForge"),
+            (client_loader::serves_forge(), "Forge"),
+        ]
+        .into_iter()
+        .filter_map(|(on, name)| on.then_some(name))
+        .collect();
+        info!(
+            "Serving {} clients: each connection's loader is detected",
+            served.join(" and ")
+        );
     }
 }
 

@@ -86,6 +86,8 @@ pub struct PendingConnection {
     pub client_channels: Vec<String>,
     /// `NeoForge`'s configuration (fork: [`super::login::neoforge_exchange`]).
     pub neoforge: super::login::neoforge_exchange::NeoForgeConnection,
+    /// Forge's configuration (fork, milestone 115: [`super::login::forge_exchange`]).
+    pub forge: super::login::forge_exchange::ForgeConnection,
     /// The handshake this connection runs (fork, milestone 111), once decided: right after
     /// the login acknowledgement on a server serving one loader, at the client's brand on
     /// one serving both ([`super::loader::client_loader`]).
@@ -147,6 +149,7 @@ impl PendingConnection {
             channel_exchange: super::login::channel_exchange::ChannelExchange::default(),
             client_channels: Vec::new(),
             neoforge: super::login::neoforge_exchange::NeoForgeConnection::default(),
+            forge: super::login::forge_exchange::ForgeConnection::default(),
             loader: None,
             awaiting_brand: false,
             server,
@@ -699,11 +702,15 @@ impl PendingConnection {
             }
             id if id == SKnownPacks::to_id(version) => {
                 let answer = SKnownPacks::read(&mut payload, &version)?;
-                let declared = self
-                    .neoforge_mode()
-                    .map_or_else(crate::net::java::known_packs::extra, |neo| {
-                        neo.known_packs.clone()
-                    });
+                // Fork: Forge declares no mod packs (milestone 115).
+                let declared = if self.forge_mode().is_some() {
+                    Vec::new()
+                } else {
+                    self.neoforge_mode()
+                        .map_or_else(crate::net::java::known_packs::extra, |neo| {
+                            neo.known_packs.clone()
+                        })
+                };
                 let missing =
                     crate::net::java::known_packs::missing_required(&declared, &answer.known_packs);
                 if missing.is_empty() {
@@ -768,6 +775,17 @@ impl PendingConnection {
         }
     }
 
+    /// Fork (milestone 115): the Forge server data when this connection runs Forge's
+    /// handshake.
+    #[must_use]
+    pub fn forge_mode(&self) -> Option<&'static crate::net::java::loader::forge::Server> {
+        if self.loader == Some(crate::net::java::loader::client_loader::ClientLoader::Forge) {
+            crate::net::java::loader::forge::active()
+        } else {
+            None
+        }
+    }
+
     /// Fork (milestone 111): the client's first configuration packet decides its loader
     /// (vanilla's client sends its brand first). `true` when that packet was the brand, now
     /// handled.
@@ -792,7 +810,7 @@ impl PendingConnection {
 
     /// Fork (milestone 111): decides the connection's loader from what it sent (its brand,
     /// the handshake's host name) and starts that loader's handshake.
-    pub async fn start_loader_handshake(&mut self, _server: &Server) {
+    pub async fn start_loader_handshake(&mut self, server: &Server) {
         use crate::net::java::loader::client_loader::{self, ClientLoader};
         self.awaiting_brand = false;
         let loader = client_loader::detect(self.brand.as_deref(), &self.server_address);
@@ -805,8 +823,15 @@ impl PendingConnection {
                 loader.name()
             );
         }
-        match (loader, crate::net::java::loader::neoforge::active()) {
-            (ClientLoader::NeoForge, Some(neo)) => self.start_neoforge_exchange(neo).await,
+        match (
+            loader,
+            crate::net::java::loader::neoforge::active(),
+            crate::net::java::loader::forge::active(),
+        ) {
+            (ClientLoader::NeoForge, Some(neo), _) => self.start_neoforge_exchange(neo).await,
+            (ClientLoader::Forge, _, Some(forge)) => {
+                self.start_forge_exchange(server, forge).await;
+            }
             _ => {
                 // Fabric's channel exchange first; it sends the brand and starts the
                 // tasks when done (a Fabric server's brand comes after its exchange: a
@@ -820,12 +845,16 @@ impl PendingConnection {
     /// Fork: a configuration custom payload, first offered to the connection's loader's
     /// handshake (`NeoForge`'s or Fabric's).
     async fn handle_config_plugin_message(&mut self, server: &Server, message: SPluginMessage<'_>) {
-        let handled = match self.neoforge_mode() {
-            Some(neo) => {
+        let handled = match (self.neoforge_mode(), self.forge_mode()) {
+            (Some(neo), _) => {
                 self.handle_neoforge_payload(server, neo, message.channel, message.data)
                     .await
             }
-            None => {
+            (None, Some(forge)) => {
+                self.handle_forge_payload(server, forge, message.channel, message.data)
+                    .await
+            }
+            (None, None) => {
                 self.handle_exchange_payload(server, message.channel, message.data)
                     .await
             }
@@ -839,6 +868,8 @@ impl PendingConnection {
     async fn handle_config_pong(&mut self, server: &Server, id: i32) {
         match self.neoforge_mode() {
             Some(neo) => self.handle_neoforge_pong(server, neo, id).await,
+            // Forge's handshake sends no ping.
+            None if self.forge_mode().is_some() => {}
             None => self.handle_exchange_pong(server, id).await,
         }
     }

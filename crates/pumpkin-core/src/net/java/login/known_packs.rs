@@ -11,10 +11,11 @@ impl PendingConnection {
     /// plugin rewrites them in `JavaConnectionPacketSentEvent`.
     pub async fn handle_known_packs(&mut self, server: &Server) {
         let neoforge = self.neoforge_mode();
+        let forge = self.forge_mode();
         // Fabric's registry sync goes first. Tag packets reference registry
         // entries by integer id, so the client has to agree on those ids before
         // anything that uses them arrives. (NeoForge's frozen sync already ran.)
-        if neoforge.is_none() {
+        if neoforge.is_none() && forge.is_none() {
             match fabric::extension_registry_sync_payload() {
                 Ok(Some(payload)) => {
                     self.send_packet_now(&CPluginMessage::new(
@@ -31,8 +32,8 @@ impl PendingConnection {
 
         let version = CURRENT_MC_VERSION;
         let mut synced = server.datapack_manager.get_all_synced_registries();
-        if neoforge.is_some() {
-            // A NeoForge server sends vanilla's synchronised registries only (and the mods'
+        if neoforge.is_some() || forge.is_some() {
+            // A NeoForge (or Forge) server sends vanilla's synchronised registries only (and the mods'
             // synced datapack registries, none here); Pumpkin also syncs every registry a
             // pack's folders name, which a NeoForge client would be sent as unknown data.
             synced.retain(|reg| {
@@ -75,7 +76,16 @@ impl PendingConnection {
         }
         // Fork (milestone 111): on a server serving both loaders, NeoForge's clients get
         // their own tags (NeoForge's pack, its convention tags).
-        match neoforge.and(crate::data::datapack::tag_extension_loader::neoforge_tags_body()) {
+        let view = if forge.is_some() {
+            crate::data::datapack::tag_extension_loader::loader_tags_body(
+                crate::net::java::loader::client_loader::ClientLoader::Forge,
+            )
+        } else {
+            neoforge.and(crate::data::datapack::tag_extension_loader::loader_tags_body(
+                crate::net::java::loader::client_loader::ClientLoader::NeoForge,
+            ))
+        };
+        match view {
             Some(body) => {
                 self.send_raw_packet_now(
                     pumpkin_data::packet::clientbound::config::UPDATE_TAGS.to_id(version),
@@ -84,6 +94,11 @@ impl PendingConnection {
                 .await;
             }
             None => self.send_packet_now(&CUpdateTags::new(&tags)).await,
+        }
+        if forge.is_some() {
+            // Fork (milestone 115): a Forge server's brand and feature flags come here.
+            self.finish_forge_configuration(server).await;
+            return;
         }
         if let Some(neo) = neoforge {
             // NeoForge's tasks follow vanilla's; the last one ends configuration.

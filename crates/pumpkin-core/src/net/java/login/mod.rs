@@ -33,6 +33,7 @@ use crate::{
 pub mod channel_exchange;
 pub mod cookie_response;
 pub mod encryption_response;
+pub mod forge_exchange;
 pub mod known_packs;
 pub mod login_acknowledged;
 pub mod login_start;

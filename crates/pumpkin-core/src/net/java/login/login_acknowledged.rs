@@ -17,9 +17,13 @@ impl PendingConnection {
             return Some(PacketHandlerResult::Stop);
         }
         self.connection_state.store(ConnectionState::Config);
-        // Fork: the loader's handshake (milestone 111: on a server serving both loaders,
-        // at the client's brand, its first configuration packet).
-        if crate::net::java::loader::client_loader::detects() {
+        // Fork: the loader's handshake (milestone 111: on a server serving Fabric and
+        // NeoForge, at the client's brand, its first configuration packet; 115: a Forge
+        // client is known from its host name already).
+        if crate::net::java::loader::client_loader::waits_for_brand()
+            && !(crate::net::java::loader::client_loader::serves_forge()
+                && crate::net::java::loader::forge::host_marker(&self.server_address).is_some())
+        {
             self.awaiting_brand = true;
             debug!("login acknowledged (waiting for the client's brand)");
             return None;

@@ -30,6 +30,19 @@ impl PendingConnection {
             return;
         }
         if self.connection_state.load() != ConnectionState::Status {
+            // Fork (milestone 115): Forge decides here, before login. Its refusal is a login
+            // disconnect written while the connection still speaks the handshake protocol, so
+            // nothing reaches the client: the connection just closes.
+            if let Err(reason) =
+                crate::net::java::loader::client_loader::forge_admission(&self.server_address)
+            {
+                tracing::info!(
+                    "Disconnecting connection attempt {}: {reason}",
+                    self.id
+                );
+                self.close();
+                return;
+            }
             let protocol = version;
             // A plugin translating this version (see `register_java_versions`) admits it.
             if server

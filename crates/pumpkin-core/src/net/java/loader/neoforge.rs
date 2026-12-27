@@ -434,6 +434,47 @@ impl<'de> Deserialize<'de> for InOrder {
     }
 }
 
+/// The dump's `registries.json`: every built-in registry's entries in raw-id order, in
+/// registration order (also read by Forge's handshake). Empty, with a warning, when absent.
+pub(super) fn read_registry_tables(path: &Path) -> Vec<(String, Vec<String>)> {
+    match fs::read_to_string(path)
+        .map_err(|e| e.to_string())
+        .and_then(|t| serde_json::from_str::<InOrder>(&t).map_err(|e| e.to_string()))
+    {
+        Ok(tables) => tables.0,
+        Err(error) => {
+            warn!(
+                "No registry tables ({}): {error}; the loaders' registry syncs lack the registries Pumpkin does not model",
+                path.display()
+            );
+            Vec::new()
+        }
+    }
+}
+
+/// A vanilla registry's entries and ids as the server numbers them: Pumpkin's own table when
+/// it models the registry (checked against the dump), else the dump's.
+pub(super) fn registry_entries(
+    id: &str,
+    modelled: &[(&'static str, Vec<(&'static str, u16)>)],
+    dumped: Option<&Vec<String>>,
+) -> Vec<(String, u32)> {
+    match modelled.iter().find(|(r, e)| *r == id && !e.is_empty()) {
+        Some((_, table)) => {
+            let mut table: Vec<(String, u32)> = table
+                .iter()
+                .map(|&(name, raw)| (qualified(name), u32::from(raw)))
+                .collect();
+            table.sort_by_key(|(_, raw)| *raw);
+            if let Some(dump) = dumped {
+                check_against_dump(id, &table, dump);
+            }
+            table
+        }
+        None => dumped.map_or_else(Vec::new, |names| names.iter().cloned().zip(0u32..).collect()),
+    }
+}
+
 /// Switches this server to NeoForge's handshake.
 ///
 /// Reads the set's NeoForge file and the dump's `registries.json`. Call once at startup,
@@ -453,22 +494,7 @@ pub fn install(set_file: &Path, dump: Option<&Path>) {
             return;
         }
     };
-    let dumped = dump.map_or_else(Vec::new, |dir| {
-        let path = dir.join("registries.json");
-        match fs::read_to_string(&path)
-            .map_err(|e| e.to_string())
-            .and_then(|t| serde_json::from_str::<InOrder>(&t).map_err(|e| e.to_string()))
-        {
-            Ok(tables) => tables.0,
-            Err(error) => {
-                warn!(
-                    "No registry tables ({}): {error}; NeoForge's frozen sync lacks the registries Pumpkin does not model",
-                    path.display()
-                );
-                Vec::new()
-            }
-        }
-    });
+    let dumped = dump.map_or_else(Vec::new, |dir| read_registry_tables(&dir.join("registries.json")));
     let mut channels = neoforge_channels();
     channels.extend(set.channels);
     let known_packs = set
@@ -638,25 +664,7 @@ impl Server {
         vanilla.sort_by_key(|id| position(id).unwrap_or(usize::MAX));
         let mut out: Vec<(String, Vec<(String, u32)>)> = Vec::new();
         for id in vanilla {
-            let mut entries: Vec<(String, u32)> = match modelled
-                .iter()
-                .find(|(r, e)| *r == id && !e.is_empty())
-            {
-                Some((_, table)) => {
-                    let mut table: Vec<(String, u32)> = table
-                        .iter()
-                        .map(|&(name, raw)| (qualified(name), u32::from(raw)))
-                        .collect();
-                    table.sort_by_key(|(_, raw)| *raw);
-                    if let Some(dump) = dumped(id) {
-                        check_against_dump(id, &table, dump);
-                    }
-                    table
-                }
-                None => dumped(id).map_or_else(Vec::new, |names| {
-                    names.iter().cloned().zip(0u32..).collect()
-                }),
-            };
+            let mut entries = registry_entries(id, modelled, dumped(id));
             if let Some((_, extra)) = NEOFORGE_VANILLA_ADDITIONS.iter().find(|(r, _)| *r == id) {
                 append(&mut entries, extra.iter().map(|s| (*s).to_owned()));
             }
@@ -680,7 +688,7 @@ impl Server {
 }
 
 /// Appends names not already present, numbering them after the last id.
-fn append(entries: &mut Vec<(String, u32)>, names: impl IntoIterator<Item = String>) {
+pub(super) fn append(entries: &mut Vec<(String, u32)>, names: impl IntoIterator<Item = String>) {
     for name in names {
         if entries.iter().any(|(n, _)| *n == name) {
             continue;
@@ -691,7 +699,7 @@ fn append(entries: &mut Vec<(String, u32)>, names: impl IntoIterator<Item = Stri
 }
 
 /// Pumpkin stores vanilla names unprefixed.
-fn qualified(name: &str) -> String {
+pub(super) fn qualified(name: &str) -> String {
     if name.contains(':') {
         name.to_owned()
     } else {
