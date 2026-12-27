@@ -4,6 +4,7 @@ use super::*;
 use pumpkin_protocol::java::client::config::CPluginMessage;
 use tracing::warn;
 
+use crate::net::java::loader::client_loader::ClientLoader;
 use crate::net::java::loader::fabric;
 
 impl PendingConnection {
@@ -41,6 +42,17 @@ impl PendingConnection {
                     .datapack_manager
                     .is_base_synced_registry(&reg.registry_id)
             });
+            // Fork (milestone 118): on a server serving several loaders, a NeoForge or Forge
+            // client is not told the entries another loader's own packs add (NeoForge's
+            // `neoforge:poison` damage type to a Forge client).
+            if crate::net::java::loader::client_loader::detects() {
+                let own = if neoforge.is_some() {
+                    ClientLoader::NeoForge
+                } else {
+                    ClientLoader::Forge
+                };
+                drop_other_loaders_entries(server, &mut synced, own);
+            }
         } else if crate::net::java::loader::client_loader::detects() {
             // Fork (milestone 111): a Fabric client on a server serving both loaders is not
             // told the entries only NeoForge's packs add (numbered last: no other id moves).
@@ -110,5 +122,24 @@ impl PendingConnection {
         }
         self.send_configuration_mod_packets().await;
         self.send_packet_now(&CFinishConfig).await;
+    }
+}
+
+/// Removes from `synced` the entries that loaders other than `own` add through their own packs.
+fn drop_other_loaders_entries(
+    server: &Server,
+    synced: &mut [pumpkin_data::registry::Registry],
+    own: ClientLoader,
+) {
+    for reg in synced {
+        let others = server
+            .datapack_manager
+            .other_loaders_entries(&reg.registry_id, own);
+        if !others.is_empty() {
+            reg.registry_entries.retain(|e| {
+                !others.contains(&e.entry_id)
+                    && !others.contains(&format!("minecraft:{}", e.entry_id))
+            });
+        }
     }
 }

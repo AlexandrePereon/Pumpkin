@@ -5,6 +5,8 @@ use pumpkin_data::packet::CURRENT_MC_VERSION;
 use pumpkin_data::registry::{Registry, RegistryEntryData};
 use pumpkin_util::version::JavaMinecraftVersion;
 
+use crate::net::java::loader::client_loader::ClientLoader;
+
 /// Represents a single dynamic registry holding all its entries in canonical network order.
 #[derive(Clone, Debug, Default)]
 pub struct DynamicRegistry {
@@ -102,6 +104,8 @@ pub struct DynamicRegistryManager {
     base_synced_order: Vec<String>,
     /// Fork (milestone 111): per registry, the entries only one loader's packs add.
     loader_only: RwLock<HashMap<String, HashSet<String>>>,
+    /// Fork (milestone 118): per registry, the loader whose own packs add each of those.
+    entry_loaders: RwLock<HashMap<String, HashMap<String, ClientLoader>>>,
 }
 
 impl Default for DynamicRegistryManager {
@@ -134,12 +138,19 @@ impl DynamicRegistryManager {
             registries: RwLock::new(registries),
             synced_order: RwLock::new(synced_order),
             loader_only: RwLock::new(HashMap::new()),
+            entry_loaders: RwLock::new(HashMap::new()),
         }
     }
 
     /// Fork (milestone 111): moves each registry's entries that only one loader's packs add
     /// after the others (their order kept), so that leaving them out keeps every other id.
-    pub fn set_loader_only_last(&self, loader_only: HashMap<String, HashSet<String>>) {
+    /// Milestone 118: `entry_loaders` says which loader adds each, for
+    /// [`Self::other_loaders_entries`].
+    pub fn set_loader_only_last(
+        &self,
+        loader_only: HashMap<String, HashSet<String>>,
+        entry_loaders: HashMap<String, HashMap<String, ClientLoader>>,
+    ) {
         let mut reg_guard = self
             .registries
             .write()
@@ -182,6 +193,42 @@ impl DynamicRegistryManager {
             .loader_only
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = normalized;
+        *self
+            .entry_loaders
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = entry_loaders
+            .into_iter()
+            .map(|(id, owners)| {
+                let id = if id.contains(':') {
+                    id
+                } else {
+                    format!("minecraft:{id}")
+                };
+                (id, owners)
+            })
+            .collect();
+    }
+
+    /// Fork (milestone 118): the entries of a registry that a loader's own packs add, other
+    /// than `loader`.
+    #[must_use]
+    pub fn other_loaders_entries(
+        &self,
+        registry_id: &str,
+        loader: ClientLoader,
+    ) -> HashSet<String> {
+        self.entry_loaders
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(registry_id)
+            .map(|owners| {
+                owners
+                    .iter()
+                    .filter(|(_, owner)| **owner != loader)
+                    .map(|(entry, _)| entry.clone())
+                    .collect()
+            })
+            .unwrap_or_default()
     }
 
     /// Fork (milestone 111): the entries of a registry that only one loader's packs add.

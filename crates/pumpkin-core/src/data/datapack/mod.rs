@@ -39,6 +39,7 @@ use pumpkin_protocol::codec::recipe::DynamicRecipe;
 use pumpkin_util::loot_table::DynamicLootTable;
 
 use crate::command::context::command_source::CommandSource;
+use crate::net::java::loader::client_loader::{self, ClientLoader};
 use crate::server::Server;
 use crate::server::recipe::RecipeManager;
 use crate::world::loot::LootTableHandle;
@@ -345,7 +346,7 @@ impl DatapackManager {
         let (shared_packs, loader_packs): (Vec<String>, Vec<String>) = enabled_packs
             .iter()
             .cloned()
-            .partition(|pack| crate::net::java::loader::client_loader::pack_loader(pack).is_none());
+            .partition(|pack| client_loader::pack_loader(pack).is_none());
         load_enabled_packs(
             &datapacks_dir,
             &shared_packs,
@@ -353,38 +354,66 @@ impl DatapackManager {
             &mut loaded_packs_vec,
         );
         let mut loader_only: HashMap<String, HashSet<String>> = HashMap::new();
-        if !loader_packs.is_empty() {
+        // Fork (milestone 118): which loader's packs add each of those entries. On a server
+        // serving NeoForge and Forge besides Fabric, each loader's clients are sent their own
+        // entries and not the other's. Each loader's packs load in turn (in the order the
+        // enabled list first names them), so its entries are numbered after the previous one's.
+        let mut entry_loaders: HashMap<String, HashMap<String, ClientLoader>> = HashMap::new();
+        let mut groups: Vec<(ClientLoader, Vec<String>)> = Vec::new();
+        for pack in &loader_packs {
+            let Some(loader) = client_loader::pack_loader(pack) else {
+                continue;
+            };
+            match groups.iter_mut().find(|(l, _)| *l == loader) {
+                Some((_, packs)) => packs.push(pack.clone()),
+                None => groups.push((loader, vec![pack.clone()])),
+            }
+        }
+        for (loader, packs) in &groups {
             let registries_before: HashMap<String, HashSet<String>> = acc
                 .dynamic_registries
                 .iter()
                 .map(|(registry, entries)| (registry.clone(), entries.keys().cloned().collect()))
                 .collect();
             let damage_types_before: HashSet<String> = acc.damage_types.keys().cloned().collect();
-            load_enabled_packs(
-                &datapacks_dir,
-                &loader_packs,
-                &mut acc,
-                &mut loaded_packs_vec,
-            );
+            load_enabled_packs(&datapacks_dir, packs, &mut acc, &mut loaded_packs_vec);
+            let mut added_by: Vec<(String, String)> = Vec::new();
             for (registry, entries) in acc.dynamic_registries.iter() {
                 let before = registries_before.get(registry);
-                let added: HashSet<String> = entries
-                    .keys()
-                    .filter(|entry| before.is_none_or(|b| !b.contains(*entry)))
-                    .cloned()
-                    .collect();
-                if !added.is_empty() {
-                    loader_only.insert(registry.clone(), added);
-                }
+                added_by.extend(
+                    entries
+                        .keys()
+                        .filter(|entry| before.is_none_or(|b| !b.contains(*entry)))
+                        .map(|entry| (registry.clone(), entry.clone())),
+                );
             }
-            let damage_types: HashSet<String> = acc
-                .damage_types
-                .keys()
-                .filter(|id| !damage_types_before.contains(*id))
-                .cloned()
-                .collect();
-            if !damage_types.is_empty() {
-                loader_only.insert("minecraft:damage_type".to_owned(), damage_types);
+            added_by.extend(
+                acc.damage_types
+                    .keys()
+                    .filter(|id| !damage_types_before.contains(*id))
+                    .map(|id| ("minecraft:damage_type".to_owned(), id.clone())),
+            );
+            for (registry, entry) in added_by {
+                loader_only
+                    .entry(registry.clone())
+                    .or_default()
+                    .insert(entry.clone());
+                entry_loaders
+                    .entry(registry)
+                    .or_default()
+                    .entry(entry)
+                    .or_insert(*loader);
+            }
+        }
+        for (registry, owners) in &entry_loaders {
+            let mut loaders: Vec<ClientLoader> = owners.values().copied().collect();
+            loaders.sort_by_key(|l| format!("{l:?}"));
+            loaders.dedup();
+            if loaders.len() > 1 {
+                warn!(
+                    "{registry}: entries added by the own packs of several loaders ({loaders:?}): \
+                     a client of a later loader gets other ids for its own entries"
+                );
             }
         }
 
@@ -429,7 +458,7 @@ impl DatapackManager {
         self.dynamic_registry_manager
             .apply_custom_registries(&all_dynamic_registries);
         self.dynamic_registry_manager
-            .set_loader_only_last(loader_only);
+            .set_loader_only_last(loader_only, entry_loaders);
 
         *self
             .damage_types
@@ -974,6 +1003,18 @@ impl DatapackManager {
     pub fn loader_only_entries(&self, registry_id: &str) -> HashSet<String> {
         self.dynamic_registry_manager
             .loader_only_entries(registry_id)
+    }
+
+    /// Fork (milestone 118): the entries of `registry_id` that the own packs of loaders other
+    /// than `loader` add, left out for `loader`'s clients.
+    #[must_use]
+    pub fn other_loaders_entries(
+        &self,
+        registry_id: &str,
+        loader: ClientLoader,
+    ) -> HashSet<String> {
+        self.dynamic_registry_manager
+            .other_loaders_entries(registry_id, loader)
     }
 
     #[must_use]
