@@ -294,23 +294,11 @@ pub fn install_from_packs(world_path: &Path, enabled_packs: &[String], ids: Dyna
         // Several loaders (milestone 111): the server and Fabric's clients keep the shared
         // packs' tags over the compiled ones; NeoForge's and Forge's clients are sent their
         // own view.
-        for (served, loader, raw) in [
-            (client_loader::serves_neoforge(), ClientLoader::NeoForge, &neoforge),
-            (client_loader::serves_forge(), ClientLoader::Forge, &forge),
-        ] {
-            if !served {
-                continue;
-            }
-            match view_body(raw, ids) {
-                Ok(body) => {
-                    let views = LOADER_TAGS.get_or_init(Default::default);
-                    views
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner)
-                        .insert(loader, body.leak());
-                }
-                Err(error) => warn!("Could not write {}'s tag view: {error}", loader.name()),
-            }
+        if client_loader::serves_neoforge() {
+            store_view(ClientLoader::NeoForge, &neoforge, ids);
+        }
+        if client_loader::serves_forge() {
+            store_view(ClientLoader::Forge, &forge, ids);
         }
         if client_loader::serves_fabric() {
             install(&shared, ids);
@@ -322,6 +310,9 @@ pub fn install_from_packs(world_path: &Path, enabled_packs: &[String], ids: Dyna
     } else if client_loader::only_neoforge() {
         install(&neoforge, ids);
     } else if client_loader::only_forge() {
+        // Forge's clients are always sent their view: it leaves out the compiled `c:` tags
+        // Forge's packs do not define (Forge 66 has none of Fabric's `c:dyeable` & co.).
+        store_view(ClientLoader::Forge, &forge, ids);
         install(&forge, ids);
     } else {
         install(&shared, ids);
@@ -349,8 +340,9 @@ type LoaderViews = std::sync::Mutex<HashMap<ClientLoader, &'static [u8]>>;
 static LOADER_TAGS: std::sync::OnceLock<LoaderViews> = std::sync::OnceLock::new();
 
 /// The body of `UpdateTags` for `loader`'s clients on a server serving several loaders
-/// (fork, milestones 111 and 115: NeoForge's and Forge's); `None` on a server serving one
-/// loader, and for Fabric's clients, who are sent the installed tags.
+/// (fork, milestones 111 and 115: NeoForge's and Forge's) and for Forge's on a server
+/// serving Forge alone; `None` otherwise, and for Fabric's clients, who are sent the
+/// installed tags.
 #[must_use]
 pub fn loader_tags_body(loader: ClientLoader) -> Option<&'static [u8]> {
     LOADER_TAGS
@@ -361,13 +353,29 @@ pub fn loader_tags_body(loader: ClientLoader) -> Option<&'static [u8]> {
         .copied()
 }
 
+/// Keeps `loader`'s clients' tag view (see [`loader_tags_body`]).
+fn store_view(loader: ClientLoader, raw: &RawTags, ids: DynamicIds<'_>) {
+    match view_body(raw, ids, loader == ClientLoader::Forge) {
+        Ok(body) => {
+            let views = LOADER_TAGS.get_or_init(Default::default);
+            views
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .insert(loader, body.leak());
+        }
+        Err(error) => warn!("Could not write {}'s tag view: {error}", loader.name()),
+    }
+}
+
 /// The tags `raw` resolves to, written as `UpdateTags`' body as
 /// `pumpkin_protocol::java::client::config::write_registry_tags` writes the installed
 /// ones: each registry with compiled tags, vanilla's tags each replaced by the packs'
 /// version, then the packs' own by name; then the registries outside [`RegistryKey`].
+/// With `own_conventions`, a compiled `c:` tag the packs do not define is left out.
 fn view_body(
     raw: &RawTags,
     ids: DynamicIds<'_>,
+    own_conventions: bool,
 ) -> Result<Vec<u8>, pumpkin_protocol::ser::WritingError> {
     use pumpkin_protocol::codec::var_int::VarInt;
     use pumpkin_protocol::ser::NetworkWriteExt;
@@ -410,6 +418,9 @@ fn view_body(
             .collect();
         let mut entries: Vec<(&str, &[u16])> = vanilla
             .entries()
+            .filter(|(name, _)| {
+                !(own_conventions && name.starts_with("c:") && !own.contains_key(**name))
+            })
             .map(|(name, tag)| (*name, own.get(name).copied().unwrap_or(tag.1)))
             .collect();
         let mut added: Vec<(&str, &[u16])> = own

@@ -545,6 +545,11 @@ impl PendingConnection {
                     )?,
                 )
                 .await;
+                // Fork (milestone 115): a connection the handshake closed (Forge's refusals)
+                // reads nothing more, even what the client already sent behind it.
+                if self.is_closed() {
+                    return Ok(Some(PacketHandlerResult::Stop));
+                }
                 Ok(None)
             }
             _ => Err(ReadingError::Message(format!(
