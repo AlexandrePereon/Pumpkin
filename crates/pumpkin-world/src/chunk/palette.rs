@@ -27,6 +27,19 @@ pub fn has_random_ticking_fluid(id: BlockStateId) -> bool {
     Fluid::from_state_id(id).is_some_and(|fluid| Fluid::same_fluid_type(fluid.id, Fluid::LAVA.id))
 }
 
+/// A raw block state id read from disk: any registered state, vanilla or of the
+/// installed block extension (`state_count` is
+/// [`pumpkin_data::block_extension::state_count`]), and air past it.
+#[inline]
+fn registered_state_or_air(raw: u16, state_count: u16) -> BlockStateId {
+    if raw < state_count
+        && let Some(id) = BlockStateId::new(raw).or_else(|| BlockStateId::extended(raw))
+    {
+        return id;
+    }
+    BlockStateId::AIR
+}
+
 /// Returns the block state for Bedrock's secondary water storage.
 ///
 /// Java stores water inside waterlogged and aquatic block states, while Bedrock stores it in a
@@ -1110,6 +1123,9 @@ impl BlockPalette {
                 "Unexpected EOF reading block palette mode".into(),
             ));
         }
+        // Read once: the ids of an installed block extension are valid too.
+        let state_count = pumpkin_data::block_extension::state_count();
+        let state = |raw: u16| registered_state_or_air(raw, state_count);
         match buf.get_u8() {
             0 => {
                 if buf.remaining() < 2 {
@@ -1117,7 +1133,7 @@ impl BlockPalette {
                         "Unexpected EOF reading homogeneous block palette".into(),
                     ));
                 }
-                Ok(Self::Homogeneous(BlockStateId::new_or_air(buf.get_u16())))
+                Ok(Self::Homogeneous(state(buf.get_u16())))
             }
             1 => {
                 if buf.remaining() < 2 {
@@ -1135,7 +1151,7 @@ impl BlockPalette {
                 }
                 let mut palette = Vec::with_capacity(palette_len);
                 for _ in 0..palette_len {
-                    palette.push(BlockStateId::new_or_air(buf.get_u16()));
+                    palette.push(state(buf.get_u16()));
                     buf.advance(2);
                 }
                 if palette_len == 1 {
@@ -1169,7 +1185,7 @@ impl BlockPalette {
                 let mut cube =
                     Box::new([[[BlockStateId::AIR; Self::SIZE]; Self::SIZE]; Self::SIZE]);
                 for slot in cube.as_flattened_mut().as_flattened_mut() {
-                    *slot = BlockStateId::new_or_air(buf.get_u16());
+                    *slot = state(buf.get_u16());
                 }
                 Ok(Self::from_cube(cube))
             }

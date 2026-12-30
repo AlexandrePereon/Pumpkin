@@ -1196,7 +1196,7 @@ impl ChunkData {
             let priority = i32::from(buf.get_i8());
             let raw_id = buf.get_u16();
             if let Ok(priority) = TickPriority::try_from(priority)
-                && let Some(block_id) = BlockId::new(raw_id)
+                && let Some(block_id) = BlockId::registered(raw_id)
             {
                 block_ticks.push(ScheduledTick {
                     delay,
