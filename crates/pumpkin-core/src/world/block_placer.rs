@@ -48,7 +48,9 @@ impl<'a> WorldBlockPlacer<'a> {
     #[allow(clippy::unused_async)]
     pub fn finalize(&self) {
         for nbt in &self.block_entity_nbts {
-            if let Some(block_entity) = crate::block::entities::block_entity_from_nbt(nbt) {
+            if let Some(block_entity) =
+                crate::block::entities::block_entity_from_nbt_in(self.world, nbt)
+            {
                 self.world.add_block_entity(block_entity);
             }
         }

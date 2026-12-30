@@ -1483,7 +1483,9 @@ impl pumpkin::plugin::world::HostWorld for PluginHostState {
         nbt.put_int("y", pos.y);
         nbt.put_int("z", pos.z);
 
-        let Some(block_entity) = pumpkin_core::block::entities::block_entity_from_nbt(&nbt) else {
+        let Some(block_entity) =
+            pumpkin_core::block::entities::block_entity_from_nbt_in(&world_ref, &nbt)
+        else {
             return Ok(Err("Unsupported or invalid block entity NBT".to_string()));
         };
 

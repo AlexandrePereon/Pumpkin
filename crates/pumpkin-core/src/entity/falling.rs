@@ -19,7 +19,7 @@ use std::sync::{Arc, Mutex, atomic::Ordering};
 
 use crate::{
     block::{
-        blocks::falling::FallingBlock, entities::block_entity_from_nbt,
+        blocks::falling::FallingBlock, entities::block_entity_from_nbt_in,
         registry::can_replace_with_other_block,
     },
     entity::{Entity, EntityBase, living::LivingEntity},
@@ -148,7 +148,7 @@ impl FallingEntity {
                 merged.child_tags.insert(key.clone(), value.clone());
             }
         }
-        if let Some(reloaded) = block_entity_from_nbt(&merged) {
+        if let Some(reloaded) = block_entity_from_nbt_in(world, &merged) {
             world.add_block_entity(reloaded);
         }
     }

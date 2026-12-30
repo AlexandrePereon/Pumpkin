@@ -1,4 +1,4 @@
-use crate::block::entities::{BlockEntity, block_entity_from_nbt, has_unsaved_changes};
+use crate::block::entities::{BlockEntity, block_entity_from_nbt_with_state, has_unsaved_changes};
 use crossbeam::channel::Receiver;
 use dashmap::DashMap;
 use pumpkin_data::chunk::Biome;
@@ -7795,7 +7795,7 @@ impl World {
         load_nbt.put_int("x", pos.0.x);
         load_nbt.put_int("y", pos.0.y);
         load_nbt.put_int("z", pos.0.z);
-        let reloaded = crate::block::entities::block_entity_from_nbt(&load_nbt)?;
+        let reloaded = crate::block::entities::block_entity_from_nbt_in(self, &load_nbt)?;
 
         let mut after = NbtCompound::new();
         reloaded.write_nbt(&mut after);
@@ -7980,7 +7980,13 @@ impl World {
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
                 let nbt = pending.get(block_pos)?;
-                let entity = block_entity_from_nbt(nbt)?;
+                // The chunk's state at its position, as vanilla's `promotePendingBlockEntity`.
+                let relative = block_pos.chunk_relative_position();
+                let state = chunk
+                    .section
+                    .get_block_absolute_y(relative.x as usize, relative.y, relative.z as usize)
+                    .map(BlockState::from_id);
+                let entity = block_entity_from_nbt_with_state(nbt, state)?;
                 if let Some(weak) = self.weak_self() {
                     entity.set_world(weak);
                 }
@@ -8052,7 +8058,11 @@ impl World {
                             relative.z as usize,
                         )?;
                         bedrock_chest_block_actor(state_id, *position).or_else(|| {
-                            block_entity_from_nbt(nbt)?.bedrock_block_actor_data(state_id)
+                            block_entity_from_nbt_with_state(
+                                nbt,
+                                Some(BlockState::from_id(state_id)),
+                            )?
+                            .bedrock_block_actor_data(state_id)
                         })
                     }),
             )

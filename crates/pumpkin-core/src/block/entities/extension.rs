@@ -25,8 +25,11 @@ use super::BlockEntity;
 /// `BlockEntity(type, pos, state)`, the state when the caller knows it (a block
 /// placed), `None` otherwise.
 pub type NewFn = fn(BlockPos, Option<&'static pumpkin_data::BlockState>) -> Arc<dyn BlockEntity>;
-/// Rebuilds a block entity from its saved NBT, as loading a chunk does.
-pub type FromNbtFn = fn(&NbtCompound, BlockPos) -> Arc<dyn BlockEntity>;
+/// Rebuilds a block entity from its saved NBT, as loading a chunk does: vanilla's
+/// `BlockEntity.loadStatic(pos, state, tag, registries)`, the state at its
+/// position when the caller knows it, `None` otherwise.
+pub type FromNbtFn =
+    fn(&NbtCompound, BlockPos, Option<&'static pumpkin_data::BlockState>) -> Arc<dyn BlockEntity>;
 
 /// How to build one extension block entity type.
 #[derive(Clone, Copy)]
@@ -154,9 +157,10 @@ pub(crate) fn from_nbt(
     name: &str,
     nbt: &NbtCompound,
     position: BlockPos,
+    state: Option<&'static pumpkin_data::BlockState>,
 ) -> Option<Arc<dyn BlockEntity>> {
     let factory = FACTORIES.get()?.get(name)?;
-    Some((factory.from_nbt)(nbt, position))
+    Some((factory.from_nbt)(nbt, position, state))
 }
 
 #[cfg(test)]

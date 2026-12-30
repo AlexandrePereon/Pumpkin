@@ -372,9 +372,37 @@ pub fn block_entity_from_generic<T: BlockEntity>(nbt: &NbtCompound) -> T {
     T::from_nbt(nbt, BlockPos::new(x, y, z))
 }
 
+/// Rebuilds a block entity from its saved NBT, without the state of its block.
+///
+/// Prefer [`block_entity_from_nbt_with_state`] wherever the state at the block
+/// entity's position is at hand.
+#[must_use]
+pub fn block_entity_from_nbt(nbt: &NbtCompound) -> Option<Arc<dyn BlockEntity>> {
+    block_entity_from_nbt_with_state(nbt, None)
+}
+
+/// Rebuilds a block entity from its saved NBT, with the state `world` holds at
+/// its saved position.
+#[must_use]
+pub fn block_entity_from_nbt_in(
+    world: &crate::world::World,
+    nbt: &NbtCompound,
+) -> Option<Arc<dyn BlockEntity>> {
+    let pos = BlockPos::new(nbt.get_int("x")?, nbt.get_int("y")?, nbt.get_int("z")?);
+    block_entity_from_nbt_with_state(nbt, Some(world.get_block_state(&pos)))
+}
+
+/// Rebuilds a block entity from its saved NBT, built for the state of its block.
+///
+/// Vanilla's `BlockEntity.loadStatic(pos, state, tag, registries)`: `state` is
+/// the state at its position. The generated vanilla types do not read it; an
+/// extension type's constructor may.
 #[must_use]
 #[allow(clippy::too_many_lines)]
-pub fn block_entity_from_nbt(nbt: &NbtCompound) -> Option<Arc<dyn BlockEntity>> {
+pub fn block_entity_from_nbt_with_state(
+    nbt: &NbtCompound,
+    state: Option<&'static pumpkin_data::BlockState>,
+) -> Option<Arc<dyn BlockEntity>> {
     let id = nbt.get_string("id")?;
     let x = nbt.get_int("x")?;
     let y = nbt.get_int("y")?;
@@ -518,7 +546,7 @@ pub fn block_entity_from_nbt(nbt: &NbtCompound) -> Option<Arc<dyn BlockEntity>> 
         potent_sulfur::PotentSulfurBlockEntity::ID => Some(Arc::new(
             potent_sulfur::PotentSulfurBlockEntity::from_nbt(nbt, pos),
         )),
-        _ => extension::from_nbt(id, nbt, pos),
+        _ => extension::from_nbt(id, nbt, pos, state),
     }
 }
 

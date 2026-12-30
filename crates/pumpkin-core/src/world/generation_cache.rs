@@ -21,7 +21,7 @@ use pumpkin_world::{
 };
 use rustc_hash::FxHashMap;
 
-use crate::block::entities::block_entity_from_nbt;
+use crate::block::entities::block_entity_from_nbt_in;
 use crate::world::World;
 
 pub struct WorldGenerationCache {
@@ -75,7 +75,7 @@ impl WorldGenerationCache {
                 .set_block_state(&pos, state_id, BlockFlags::NOTIFY_ALL);
         }
         for nbt in self.block_entities {
-            if let Some(block_entity) = block_entity_from_nbt(&nbt) {
+            if let Some(block_entity) = block_entity_from_nbt_in(&self.world, &nbt) {
                 self.world.add_block_entity(block_entity);
             }
         }

@@ -912,7 +912,9 @@ impl BlockRegistry {
                             nbt.child_tags.insert(k.clone(), v.clone());
                         }
                     }
-                    if let Some(reloaded) = crate::block::entities::block_entity_from_nbt(&nbt) {
+                    if let Some(reloaded) =
+                        crate::block::entities::block_entity_from_nbt_in(&world, &nbt)
+                    {
                         world.add_block_entity(reloaded);
                     }
                 }

@@ -23,7 +23,7 @@ use tracing::{info, warn};
 
 use crate::{
     block::entities::{
-        BlockEntity, block_entity_from_nbt,
+        BlockEntity, block_entity_from_nbt_in,
         test_block::TestBlockBlockEntity,
         test_instance_block::{MAX_TEST_STRUCTURE_SIZE, TestInstanceBlockBlockEntity},
     },
@@ -1598,7 +1598,7 @@ impl GameTestWorld for ServerGameTestWorld {
         nbt.put_int("z", position.0.z);
 
         // StructureTemplate.placeInWorld keeps the placed block when its block entity cannot load.
-        let Some(entity) = block_entity_from_nbt(&nbt) else {
+        let Some(entity) = block_entity_from_nbt_in(&self.world, &nbt) else {
             return Ok(());
         };
 
