@@ -46,11 +46,13 @@ impl JavaClient {
                             .plugin_manager
                             .fire_blocking(&server_arc, interact_event);
                         if interact_event.cancelled {
-                            // Fork (milestone 116): a Forge client is answered as Forge's
-                            // `ServerPlayerGameMode.handleBlockBreakAction` answers a cancelled
-                            // `LeftClickBlock`: it returns at once, resending nothing (Fabric
-                            // API's `AttackBlockCallback` resends the block and its block entity).
-                            if !self.forge {
+                            // Fork (milestones 116, 120): a Forge or NeoForge client is answered as
+                            // its loader's patched `ServerPlayerGameMode.handleBlockBreakAction`
+                            // answers a cancelled `LeftClickBlock`: it returns at once, resending
+                            // nothing (Fabric API's `AttackBlockCallback` resends the block and its
+                            // block entity). Read in Forge 66.1.13 and NeoForge 26.3.0.119, and
+                            // recorded from both references.
+                            if !self.forge && self.neoforge.is_none() {
                                 self.sync_block_state_to_client(&world, position);
                             }
                             self.update_sequence(player_action.sequence.0);
