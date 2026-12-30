@@ -22,6 +22,7 @@ pub mod player_server;
 pub mod synced_registry_extension;
 pub mod usercache;
 pub mod whitelist;
+pub mod world_block_ids;
 
 #[derive(Default)]
 pub struct VanillaData {

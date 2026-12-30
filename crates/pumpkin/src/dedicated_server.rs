@@ -116,6 +116,17 @@ pub async fn run(options: DedicatedServerOptions) {
     // Blocks outside the generated vanilla set have to exist before anything
     // reads block data, and well before a client is told about their ids.
     pumpkin_core::data::block_extension::load_and_install();
+    // A world in the pump format holds their raw ids: not opened with other ones.
+    if let Err(error) = pumpkin_core::data::world_block_ids::check(
+        &exec_dir.join(config.basic.get_world_path()),
+        matches!(
+            config.advanced.world.chunk,
+            pumpkin_config::chunk::ChunkConfig::Pump
+        ),
+    ) {
+        tracing::error!("{error}");
+        exit(1);
+    }
     // Their behaviours, which resolve the blocks by name, come right after.
     verse_mods::install();
 
